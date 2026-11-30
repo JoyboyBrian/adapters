@@ -671,6 +671,77 @@ async def test_reference_agent_preserves_bad_request_sentinel(
     sleep.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_reference_agent_relaxes_refused_sampling_values_or_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeBadRequestError(Exception):
+        def __init__(self, code: str, param: str) -> None:
+            self.code, self.param = code, param
+
+    # What gpt-6.2-sol returned live: reasoning cannot be disabled, and a
+    # reasoning request only takes the default temperature.
+    refusals = [
+        ("unsupported_value", "reasoning_effort"),
+        ("unsupported_value", "temperature"),
+    ]
+    requests: list[dict[str, Any]] = []
+
+    class Completions:
+        def create(self, **kwargs: Any) -> Any:
+            requests.append(kwargs)
+            if len(requests) <= len(refusals):
+                raise FakeBadRequestError(*refusals[len(requests) - 1])
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="answer"))],
+                model="gpt-6.2-sol",
+                usage=None,
+            )
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
+    monkeypatch.setattr(reference_agent, "BadRequestError", FakeBadRequestError)
+    monkeypatch.setattr(reference_agent, "OpenAI", lambda *, api_key: client)
+    context = AgentContext()
+    agent = BrowseCompReferenceAgent(
+        logs_dir=tmp_path / "logs",
+        model_name="openai/gpt-6.2-sol",
+        extra_env={"OPENAI_API_KEY": "unused"},
+    )
+
+    await agent.run("question", SimpleNamespace(upload_file=AsyncMock()), context)
+
+    sampling = [
+        {k: v for k, v in request.items() if k not in {"model", "messages"}}
+        for request in requests
+    ]
+    assert sampling == [
+        {"temperature": 0.5, "max_completion_tokens": 2048, "reasoning_effort": "none"},
+        {"temperature": 0.5, "max_completion_tokens": 2048, "reasoning_effort": "low"},
+        {"max_completion_tokens": 2048, "reasoning_effort": "low"},
+    ]
+    # A relaxed run must not be mistaken for the upstream protocol.
+    assert context.metadata is not None
+    assert context.metadata["protocol"].endswith("+relaxed-sampling")
+    assert context.metadata["sampling_parameters"] == sampling[-1]
+    assert context.metadata["n_api_attempts"] == len(requests) == 3
+    assert context.metadata["sampling_adjustments"] == {
+        "temperature": {"requested": 0.5, "sent": None},
+        "reasoning_effort": {"requested": "none", "sent": "low"},
+    }
+
+    # A refusal with no known substitute is a configuration error. It must fail
+    # the trial, never be scored as the upstream bad-request sentinel.
+    refusals[:] = [("unsupported_parameter", "max_tokens")]
+    requests.clear()
+    with pytest.raises(FakeBadRequestError):
+        await agent._sample(
+            client,
+            request_parameters={"model": "gpt-6-sol", "messages": [], "max_tokens": 1},
+        )
+    assert len(requests) == 1
+
+
 def test_reference_agent_accepts_explicit_openai_models_only(tmp_path: Path) -> None:
     agent = BrowseCompReferenceAgent(
         logs_dir=tmp_path,

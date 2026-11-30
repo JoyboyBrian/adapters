@@ -49,9 +49,11 @@ max_completion_tokens: 2048
 
 The pinned `simple-evals` revision predates GPT-5.6 and only defines a GPT-4.1 profile. GPT-5.6 rejects the deprecated `max_tokens` field, so this lane uses [`max_completion_tokens`](https://platform.openai.com/docs/api-reference/chat/create) and disables reasoning, retaining the original temperature of `0.5` and the full 2,048-token completion budget. The prompt, one-call structure, absence of tools, and retry behavior are unchanged: a `simple-evals`-compatible GPT-5.6 run, not an official OpenAI profile.
 
+Only `gpt-3.5*` and `gpt-4*` candidates keep upstream's `max_tokens` request; every later model gets the shape above, so a new model family needs no adapter change. Some models cannot honor it: probed on 2026-11-30, `gpt-6-sol`, `gpt-6-luna`, and `gpt-6.1-terra` accept it unchanged, while `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.2-sol`, and `gpt-6.2-astra` refuse `reasoning_effort=none` and, once reasoning is on, any temperature other than the default. For such a model the agent resends with `reasoning_effort=low` and without `temperature`, logs a warning, and records the change: the trial's `protocol` gains the suffix `+relaxed-sampling` and `sampling_adjustments` lists the requested and sent values. A relaxed run is not the upstream protocol and is not comparable with the parity results; reasoning tokens also count against the 2,048-token budget.
+
 Changing the candidate to `openai/gpt-4.1-2025-04-14` automatically restores the exact public-runner request fields (`temperature=0.5`, `max_tokens=2048`). That historical profile is useful for protocol conformance, but it is not required for normal GPT-5.6 evaluation.
 
-The returned `message.content` is copied byte-for-byte to `/app/response.txt`; it is not stripped, reformatted, or given an extra newline. `None` content and generic API failures use OpenAI's unbounded exponential transport retry loop. A `BadRequestError` returns the exact upstream sentinel `No response (bad request).` Harbor's agent and verifier timeouts are the outer operational bounds.
+The returned `message.content` is copied byte-for-byte to `/app/response.txt`; it is not stripped, reformatted, or given an extra newline. `None` content and generic API failures use OpenAI's unbounded exponential transport retry loop. A `BadRequestError` returns the exact upstream sentinel `No response (bad request).`, except when the API reports an unsupported parameter or value that has no substitute above: that is a configuration error, so the agent raises and the trial records an exception instead of a score. Harbor's agent and verifier timeouts are the outer operational bounds.
 
 The grader follows the same sampler behavior. A missing Harbor artifact scores zero without an API call; an existing empty or whitespace-only artifact is still sent to the grader, matching the public evaluator's treatment of model output.
 
@@ -317,6 +319,7 @@ The pinned upstream code applies regex `correct: (yes|no)`, returns `match.group
 | --- | --- | --- |
 | Candidate model | Registry includes a pinned GPT-4.1 profile, but no GPT-5.6 profile | Explicit run-time candidate; checked-in config uses GPT-5.6 |
 | GPT-5.6 request compatibility | Not implemented | Uses `reasoning_effort=none` and `max_completion_tokens=2048`, retaining temperature `0.5` |
+| Unsupported request parameter | Scored as the bad-request sentinel | Resent with the closest accepted sampling value and labeled `+relaxed-sampling`, or raised as a trial exception |
 | Scoring regex | Returns `group(0)`, causing the known all-zero bug | Uses intended `group(1)` correction |
 | Candidate output transport | In-memory `SamplerResponse` | Byte-exact file upload to a separate verifier |
 | Generic API failure bound | Infinite exponential retry | Same retry loop, bounded externally by Harbor phase timeouts |
