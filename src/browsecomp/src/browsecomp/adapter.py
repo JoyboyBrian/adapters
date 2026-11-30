@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import io
 import json
-import logging
 import random
 import shutil
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.request import urlopen
 
 import pandas
@@ -31,11 +31,8 @@ from .official import (
     OFFICIAL_SOURCE_URL,
     OFFICIAL_SYSTEM_MESSAGE,
     OFFICIAL_TASK_COUNT,
-    QUERY_TEMPLATE,
     decrypt,
 )
-
-logger = logging.getLogger(__name__)
 
 TEMPLATE_DIR = Path(__file__).parent / "task-template"
 REQUIRED_COLUMNS = frozenset({"problem", "answer", "problem_topic", "canary"})
@@ -54,7 +51,6 @@ class BrowseCompTask:
     index: int
     problem: str
     answer: str
-    problem_topic: str
 
     @property
     def task_id(self) -> str:
@@ -71,7 +67,7 @@ class BrowseCompAdapter:
         self,
         output_dir: Path,
         *,
-        dataset_source: str | Path = OFFICIAL_DATASET_URL,
+        dataset_source: str | Path | None = None,
         limit: int | None = None,
         examples: int | None = None,
         overwrite: bool = False,
@@ -124,7 +120,7 @@ class BrowseCompAdapter:
         return parsed
 
     def _read_dataset_bytes(self) -> bytes:
-        source = self.dataset_source
+        source = self.dataset_source or OFFICIAL_DATASET_URL
         if isinstance(source, Path):
             if not source.is_file():
                 raise FileNotFoundError(f"BrowseComp dataset not found: {source}")
@@ -139,7 +135,7 @@ class BrowseCompAdapter:
             raise FileNotFoundError(f"BrowseComp dataset not found: {path}")
         return path.read_bytes()
 
-    def _load_tasks(self) -> list[BrowseCompTask]:
+    def load_rows(self) -> list[dict[str, str]]:
         dataset_bytes = self._read_dataset_bytes()
         if self.verify_dataset:
             digest = hashlib.sha256(dataset_bytes).hexdigest()
@@ -166,28 +162,21 @@ class BrowseCompAdapter:
                 f"{OFFICIAL_TASK_COUNT}, got {len(frame)}"
             )
 
-        tasks: list[BrowseCompTask] = []
-        for index, row in enumerate(frame.to_dict(orient="records"), start=1):
-            canary = self._require_text(row["canary"], "canary", index)
-            encrypted_problem = self._require_text(row["problem"], "problem", index)
-            encrypted_answer = self._require_text(row["answer"], "answer", index)
-            problem_topic = self._require_text(
-                row["problem_topic"], "problem_topic", index
-            )
-            try:
-                problem = decrypt(encrypted_problem, canary)
-                answer = decrypt(encrypted_answer, canary)
-            except Exception as exc:
-                raise ValueError(f"Failed to decrypt BrowseComp row {index}") from exc
-            tasks.append(
-                BrowseCompTask(
-                    index=index,
-                    problem=problem,
-                    answer=answer,
-                    problem_topic=problem_topic,
-                )
-            )
-        return tasks
+        return frame.to_dict(orient="records")
+
+    @classmethod
+    def decrypt_row(cls, rows: list[dict[str, str]], index: int) -> BrowseCompTask:
+        if not 1 <= index <= len(rows):
+            raise ValueError(f"Unknown BrowseComp row: {index}")
+        row = rows[index - 1]
+        canary = cls._require_text(row["canary"], "canary", index)
+        return BrowseCompTask(
+            index=index,
+            problem=decrypt(
+                cls._require_text(row["problem"], "problem", index), canary
+            ),
+            answer=decrypt(cls._require_text(row["answer"], "answer", index), canary),
+        )
 
     @staticmethod
     def _require_text(value: object, field: str, index: int) -> str:
@@ -195,23 +184,22 @@ class BrowseCompAdapter:
             raise ValueError(f"BrowseComp row {index} has an invalid {field!r} value")
         return value
 
-    def _select_tasks(self, tasks: list[BrowseCompTask]) -> list[BrowseCompTask]:
+    def select_indices(self, count: int) -> list[int]:
+        tasks = range(1, count + 1)
         if self.examples is not None:
-            if self.examples > len(tasks):
-                raise ValueError(
-                    f"examples must not exceed the dataset size ({len(tasks)})"
-                )
+            if self.examples > count:
+                raise ValueError(f"examples must not exceed the dataset size ({count})")
             return random.Random(OFFICIAL_SAMPLE_SEED).sample(tasks, self.examples)
 
         requested_indexes = self._parse_task_ids(self.task_ids)
-        selected = tasks
+        selected = list(tasks)
         if requested_indexes is not None:
-            available_indexes = {task.index for task in tasks}
+            available_indexes = set(tasks)
             missing_indexes = requested_indexes.difference(available_indexes)
             if missing_indexes:
                 missing = ", ".join(str(index) for index in sorted(missing_indexes))
                 raise ValueError(f"Unknown BrowseComp task IDs: {missing}")
-            selected = [task for task in tasks if task.index in requested_indexes]
+            selected = [index for index in tasks if index in requested_indexes]
         if self.limit is not None:
             selected = selected[: self.limit]
         return selected
@@ -232,82 +220,88 @@ class BrowseCompAdapter:
             "max_tokens": OFFICIAL_GRADER_MAX_TOKENS,
         }
 
-    def _render_task(self, task: BrowseCompTask, task_dir: Path) -> None:
-        shutil.copytree(
-            TEMPLATE_DIR,
-            task_dir,
-            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    @classmethod
+    def scaffold_files(cls, index: int) -> dict[Path, str]:
+        public_paths = (
+            "task.toml",
+            "instruction.md",
+            "environment/Dockerfile",
+            "solution/solve.sh",
+            "tests/test.sh",
+            "tests/Dockerfile",
+            "tests/grader.py",
         )
-
-        official_query = QUERY_TEMPLATE.format(Question=task.problem)
-        instruction_path = task_dir / "instruction.md"
-        # No terminal newline or prefix: the one-shot lane must send exactly
-        # the public simple-evals user message.
-        _write_posix_text(instruction_path, official_query)
-
-        task_toml_path = task_dir / "task.toml"
-        task_toml = task_toml_path.read_text(encoding="utf-8")
-        task_toml = task_toml.replace("{task_id}", task.task_id)
-        task_toml = task_toml.replace(
-            'problem_topic = "{problem_topic}"',
-            f"problem_topic = {json.dumps(task.problem_topic, ensure_ascii=False)}",
-        )
-        _write_posix_text(task_toml_path, task_toml)
-
-        tests_dir = task_dir / "tests"
-        ground_truth = {
-            "question": task.problem,
-            "correct_answer": task.answer,
+        files = {
+            Path(name): (TEMPLATE_DIR / name).read_text(encoding="utf-8")
+            for name in public_paths
         }
-        _write_posix_text(
-            tests_dir / "ground_truth.json",
-            json.dumps(ground_truth, ensure_ascii=False, indent=2) + "\n",
+        config = Path("task.toml")
+        files[config] = (
+            files[config]
+            .replace("{task_id}", f"browsecomp-{index:04d}")
+            .replace("{row}", str(index))
+            .replace("{dataset_sha256}", OFFICIAL_DATASET_SHA256)
         )
-        _write_posix_text(
-            tests_dir / "official_protocol.json",
-            json.dumps(self._protocol_payload(), ensure_ascii=False, indent=2) + "\n",
+        files[Path("tests/official_protocol.json")] = (
+            json.dumps(cls._protocol_payload(), indent=2, ensure_ascii=False) + "\n"
         )
+        return files
 
-        answer_b64 = base64.b64encode(task.answer.encode()).decode()
-        solution_path = task_dir / "solution" / "solve.sh"
-        solution = solution_path.read_text(encoding="utf-8").replace(
-            "{answer_b64}", answer_b64
-        )
-        _write_posix_text(solution_path, solution)
-
-        test_sh_path = tests_dir / "test.sh"
-        _write_posix_text(test_sh_path, test_sh_path.read_text(encoding="utf-8"))
-
-        test_sh_path.chmod(0o755)
-        solution_path.chmod(0o755)
-
-    def _generate_task(self, task: BrowseCompTask) -> Path:
-        task_dir = self.output_dir / task.task_id
-        if task_dir.exists() and not self.overwrite:
-            return task_dir
-
-        staging_dir = self.output_dir / f".{task.task_id}.tmp"
-        if staging_dir.exists():
-            shutil.rmtree(staging_dir)
-        try:
-            self._render_task(task, staging_dir)
-            if task_dir.exists():
-                shutil.rmtree(task_dir)
-            staging_dir.replace(task_dir)
-        finally:
-            if staging_dir.exists():
-                shutil.rmtree(staging_dir)
-        return task_dir
+    def _render_scaffold(self, index: int, task_dir: Path) -> None:
+        for path, content in self.scaffold_files(index).items():
+            destination = task_dir / path
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            _write_posix_text(destination, content)
+        for path in ("tests/test.sh", "solution/solve.sh"):
+            (task_dir / path).chmod(0o755)
 
     def run(self) -> list[Path]:
-        """Download, validate, and convert the selected BrowseComp records."""
-        tasks = self._select_tasks(self._load_tasks())
+        """Export content-free registry scaffolds, including when used offline."""
+        count = (
+            len(self.load_rows())
+            if self.dataset_source is not None
+            else OFFICIAL_TASK_COUNT
+        )
+        indices = self.select_indices(count)
         self.output_dir.mkdir(parents=True, exist_ok=True)
-        logger.info("Generating %d BrowseComp tasks", len(tasks))
+        replaced = (
+            {f"browsecomp-{index:04d}" for index in indices}
+            if self.overwrite
+            else set()
+        )
+        # A legacy export holds plaintext answers. Never leave one beside
+        # publishable scaffolds, even when this run selects only a subset.
+        for item in self.output_dir.iterdir():
+            if item.is_dir() and item.name not in replaced:
+                read_scaffold_index(item)
+        result = []
+        for index in indices:
+            task_dir = self.output_dir / f"browsecomp-{index:04d}"
+            if self.overwrite or not task_dir.exists():
+                with TemporaryDirectory(dir=self.output_dir.parent) as staging:
+                    ready = Path(staging) / "task"
+                    self._render_scaffold(index, ready)
+                    if task_dir.exists():
+                        shutil.rmtree(task_dir)
+                    ready.replace(task_dir)
+            result.append(task_dir)
+        return result
 
-        task_paths: list[Path] = []
-        for position, task in enumerate(tasks, start=1):
-            task_paths.append(self._generate_task(task))
-            if position == 1 or position % 100 == 0 or position == len(tasks):
-                logger.info("Generated %d/%d tasks", position, len(tasks))
-        return task_paths
+
+def read_scaffold_index(task_dir: Path) -> int:
+    """Validate the public manifest before using its 1-based row selector."""
+    config = tomllib.loads((task_dir / "task.toml").read_text(encoding="utf-8"))
+    metadata = config["metadata"]
+    index = metadata.get("browsecomp_row")
+    if (
+        type(index) is not int
+        or not 1 <= index <= OFFICIAL_TASK_COUNT
+        or metadata.get("dataset_sha256") != OFFICIAL_DATASET_SHA256
+        or config["task"]["name"] != f"openai/browsecomp__browsecomp-{index:04d}"
+        or config.get("environment", {}).get("env", {}).get("BROWSECOMP_RUNTIME")
+        != "${BROWSECOMP_USE_LAUNCHER}"
+    ):
+        raise ValueError(
+            f"Expected a BrowseComp registry scaffold in {task_dir}; use a fresh directory for export."
+        )
+    return index

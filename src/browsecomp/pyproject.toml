@@ -22,17 +22,16 @@ build-backend = "uv_build"
 module-name = "browsecomp"
 
 [dependency-groups]
+# One Harbor release for both groups. Harbor's own extra bounds the Daytona SDK.
+daytona = ["harbor[daytona]==0.27.0"]
 test = [
-    "harbor",
+    "harbor==0.27.0",
     "pytest>=8.3.0",
     "pytest-asyncio>=1.2.0",
     "pyyaml>=6.0.2",
     "ruff==0.15.17",
     "ty>=0.0.49",
 ]
-
-[tool.uv.sources]
-harbor = { git = "https://github.com/harbor-framework/harbor.git", rev = "99218a4611e3bd76e49ce3b5f977e8c8134ad3ac" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -21,7 +21,8 @@ keywords = ["browsecomp", "browsing", "web-research", "question-answering"]
 [metadata]
 difficulty = "hard"
 category = "browsing"
-problem_topic = "{problem_topic}"
+browsecomp_row = {row}
+dataset_sha256 = "{dataset_sha256}"
 
 [verifier]
 network_mode = "public"
@@ -50,3 +51,7 @@ cpus = 1
 memory_mb = 2048
 storage_mb = 10240
 gpus = 0
+
+# The runner resolves the official question before Harbor loads instruction.md.
+[environment.env]
+BROWSECOMP_RUNTIME = "${BROWSECOMP_USE_LAUNCHER}"

@@ -29,7 +29,8 @@ from harbor.models.task.verifier_mode import VerifierEnvironmentMode
 ADAPTER_SRC = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(ADAPTER_SRC))
 
-from browsecomp.adapter import BrowseCompAdapter, BrowseCompTask  # noqa: E402
+from browsecomp import runtime  # noqa: E402
+from browsecomp.adapter import BrowseCompAdapter  # noqa: E402
 from browsecomp.official import (  # noqa: E402
     GRADER_PATTERN,
     GRADER_TEMPLATE,
@@ -90,6 +91,17 @@ def _adapter(tmp_path: Path, **kwargs: Any) -> BrowseCompAdapter:
     )
 
 
+def _runtime_task(tmp_path: Path) -> Path:
+    adapter = _adapter(tmp_path, limit=1)
+    scaffold = adapter.run()[0]
+    return runtime.prepare_task(
+        scaffold,
+        tmp_path / "private",
+        adapter.decrypt_row(adapter.load_rows(), 1),
+        oracle=True,
+    )
+
+
 def _load_grader_module() -> Any:
     grader_path = ADAPTER_SRC / "browsecomp/task-template/tests/grader.py"
     spec = importlib.util.spec_from_file_location(
@@ -126,16 +138,16 @@ def test_official_prompts_match_pinned_openai_source() -> None:
 
 def test_official_examples_sampling_matches_random_seed_zero(tmp_path: Path) -> None:
     adapter = _adapter(tmp_path, examples=3)
-    tasks = adapter._select_tasks(adapter._load_tasks())
+    indices = adapter.select_indices(4)
     expected = random.Random(OFFICIAL_SAMPLE_SEED).sample(range(1, 5), 3)
 
-    assert [task.index for task in tasks] == expected
+    assert indices == expected
 
 
 def test_zero_examples_matches_official_full_dataset_behavior(tmp_path: Path) -> None:
     adapter = _adapter(tmp_path, examples=0)
 
-    assert [task.index for task in adapter._select_tasks(adapter._load_tasks())] == [
+    assert adapter.select_indices(4) == [
         1,
         2,
         3,
@@ -225,17 +237,7 @@ def test_official_thirty_example_subset_is_stable(tmp_path: Path) -> None:
         examples=30,
         verify_dataset=False,
     )
-    tasks = [
-        BrowseCompTask(
-            index=index,
-            problem="synthetic",
-            answer="synthetic",
-            problem_topic="synthetic",
-        )
-        for index in range(1, 1267)
-    ]
-
-    assert [task.index for task in adapter._select_tasks(tasks)] == [
+    assert adapter.select_indices(1266) == [
         789,
         862,
         83,
@@ -270,7 +272,7 @@ def test_official_thirty_example_subset_is_stable(tmp_path: Path) -> None:
 
 
 def test_generate_task_preserves_official_protocol(tmp_path: Path) -> None:
-    task_dir = _adapter(tmp_path, limit=1).run()[0]
+    task_dir = _runtime_task(tmp_path)
 
     instruction = (task_dir / "instruction.md").read_text(encoding="utf-8")
     expected_query = QUERY_TEMPLATE.format(Question="Synthetic question 1?")
@@ -304,7 +306,8 @@ def test_generate_task_preserves_official_protocol(tmp_path: Path) -> None:
     assert config.schema_version == "1.0"
     assert config.task is not None
     assert config.task.name == "openai/browsecomp__browsecomp-0001"
-    assert config.metadata["problem_topic"] == "topic-1"
+    # The launcher guard must not reach the sandbox: it names the benchmark.
+    assert config.environment.env == {}
     assert config.agent.network_mode == NetworkMode.PUBLIC
     assert config.verifier.network_mode == NetworkMode.PUBLIC
     assert config.verifier.environment_mode == VerifierEnvironmentMode.SEPARATE
@@ -330,7 +333,7 @@ def test_generate_task_preserves_official_protocol(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(os.name == "nt", reason="executes the oracle bash script")
 def test_oracle_solution_writes_official_response_format(tmp_path: Path) -> None:
-    task_dir = _adapter(tmp_path, limit=1).run()[0]
+    task_dir = _runtime_task(tmp_path)
     response_path = tmp_path / "response.txt"
     env = os.environ.copy()
     env["RESPONSE_PATH"] = str(response_path)
@@ -389,6 +392,23 @@ def test_overwrite_controls_existing_tasks(tmp_path: Path) -> None:
 
     _adapter(tmp_path, limit=1, overwrite=True).run()
     assert not marker.exists()
+
+    # A legacy plaintext export must never sit beside publishable scaffolds.
+    legacy = task_dir.with_name("browsecomp-0002")
+    answer = legacy / "tests/ground_truth.json"
+    answer.parent.mkdir(parents=True)
+    answer.write_text("legacy private data", encoding="utf-8")
+    (legacy / "task.toml").write_text(
+        '[task]\nname = "openai/browsecomp__browsecomp-0002"\n[metadata]\n',
+        encoding="utf-8",
+    )
+    for overwrite in (False, True):
+        with pytest.raises(ValueError, match="registry scaffold"):
+            _adapter(tmp_path, limit=1, overwrite=overwrite).run()
+    assert answer.exists()
+
+    _adapter(tmp_path, task_ids=["2"], overwrite=True).run()
+    assert not answer.exists()
 
 
 def test_grader_uses_official_sampler_settings(
@@ -727,7 +747,7 @@ def test_reference_and_agentic_configs_keep_protocols_separate() -> None:
 
 
 def test_agentic_instruction_is_appended_only_by_agentic_job(tmp_path: Path) -> None:
-    task_dir = _adapter(tmp_path, limit=1).run()[0]
+    task_dir = _runtime_task(tmp_path)
     expected_query = QUERY_TEMPLATE.format(Question="Synthetic question 1?")
     base_task = Task(task_dir)
     agentic_task = Task(
@@ -932,3 +952,85 @@ def test_grader_preserves_bad_request_sentinel(
 
     assert grade == "no"
     assert raw_response == "No response (bad request)."
+
+
+def test_scaffold_export_and_private_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from browsecomp import adapter as module
+    from harbor.cli.config_sources import load_config_source
+
+    csv_path = tmp_path / "synthetic.csv"
+    encrypted = _write_synthetic_dataset(csv_path)
+    monkeypatch.setattr(
+        module,
+        "OFFICIAL_DATASET_SHA256",
+        hashlib.sha256(csv_path.read_bytes()).hexdigest(),
+    )
+    monkeypatch.setattr(module, "OFFICIAL_TASK_COUNT", len(encrypted))
+    public = tmp_path / "public"
+    _, scaffold = BrowseCompAdapter(public, task_ids=["1", "2"]).run()
+    exported = {
+        p.relative_to(scaffold): p.read_bytes()
+        for p in scaffold.rglob("*")
+        if p.is_file()
+    }
+    for forbidden in (
+        "Synthetic question",
+        "Synthetic answer",
+        encrypted[1]["answer"],
+        encrypted[1]["canary"],
+        base64.b64encode(b"Synthetic answer 2").decode(),
+    ):
+        assert all(forbidden.encode() not in body for body in exported.values())
+
+    config = tmp_path / "profile.yaml"
+    config.write_text(
+        yaml.safe_dump(
+            {
+                "agents": [{"name": "terminus-2", "model_name": "test/model"}],
+                "datasets": [
+                    {
+                        "path": str(public),
+                        "task_names": ["browsecomp-0002"],
+                        "n_tasks": 1,
+                    }
+                ],
+                "extra_instructions": ["Save the response to a file."],
+            }
+        )
+    )
+    private_tasks = []
+
+    def run_harbor(args, *, check):
+        assert args[:3] == ["harbor", "run", "-c"]
+        job = JobConfig.model_validate(load_config_source(args[3]))
+        assert len(job.tasks) == 1 and not job.datasets
+        assert job.agents[0].model_name == "test/model"
+        assert job.extra_instructions == ["Save the response to a file."]
+        assert job.tasks[0].source == public.name
+        path = job.tasks[0].path
+        assert path is not None
+        private_tasks.append(path)
+        assert Task(path).instruction == QUERY_TEMPLATE.format(
+            Question="Synthetic question 2?"
+        )
+        assert (
+            json.loads((path / "tests/ground_truth.json").read_text())["correct_answer"]
+            == "Synthetic answer 2"
+        )
+        assert not (path / "solution/reference_answer.txt").exists()
+        # Only the verifier build context may hold the answer.
+        for file in (path / "environment").rglob("*"):
+            if file.is_file():
+                assert b"Synthetic answer" not in file.read_bytes()
+        return SimpleNamespace(returncode=23)
+
+    monkeypatch.setattr(runtime.subprocess, "run", run_harbor)
+    assert cli.main(["run", "-c", str(config), "--dataset-path", str(csv_path)]) == 23
+    assert private_tasks and not private_tasks[0].exists()
+    assert exported == {
+        p.relative_to(scaffold): p.read_bytes()
+        for p in scaffold.rglob("*")
+        if p.is_file()
+    }

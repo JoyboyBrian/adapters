@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import argparse
 import logging
+import sys
 from pathlib import Path
 from collections.abc import Sequence
 
 from .adapter import BrowseCompAdapter
-from .official import OFFICIAL_DATASET_URL
 
 DEFAULT_OUTPUT_DIR = Path("datasets/browsecomp")
 
@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Generate Harbor tasks from OpenAI's official BrowseComp test set."
+        description="Export BrowseComp registry scaffolds. Use browsecomp run to launch a job."
     )
     parser.add_argument(
         "--output-dir",
@@ -65,13 +65,17 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    dataset_source: str | Path = args.dataset_path or OFFICIAL_DATASET_URL
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments[:1] == ["run"]:
+        from .runtime import main as run
 
-    logger.info("Loading the pinned official BrowseComp dataset")
+        return run(arguments[1:])
+    args = build_parser().parse_args(arguments)
+
+    logger.info("Generating BrowseComp registry scaffolds")
     adapter = BrowseCompAdapter(
         output_dir=args.output_dir,
-        dataset_source=dataset_source,
+        dataset_source=args.dataset_path,
         limit=args.limit,
         examples=30 if args.split == "parity" else args.examples,
         overwrite=args.overwrite,

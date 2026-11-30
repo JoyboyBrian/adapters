@@ -9,13 +9,13 @@ This adapter converts all 1,266 records in OpenAI's BrowseComp test set into Har
 
 The checked-in examples evaluate the same candidate, GPT-5.6, in both lanes. The one-shot score measures a model-only Chat Completions call. The agentic score measures the complete model + harness + tools + budget system and must be reported that way. Their difference is the joint effect of the harness, search, and additional test-time compute, not a pure model comparison.
 
-The adapter downloads OpenAI's encrypted CSV directly from:
+At run time the trusted runner downloads OpenAI's encrypted CSV from:
 
 `https://openaipublic.blob.core.windows.net/simple-evals/browse_comp_test_set.csv`
 
 It pins SHA-256 `7b24471cd5b3eb2a46830a14802b5c029ea62f488ff75a0f88af7923d1454abf` and rejects a different payload. OpenAI's 295-record BrowseComp Long Context dataset is a separate benchmark and is not used here. The ported `simple-evals` code is MIT-licensed; its notice ships with the adapter package.
 
-Do not publish decrypted questions, answers, generated task directories, or screenshots containing real samples.
+Publish only the scaffolds produced by `browsecomp`. Keep trial logs, trajectories, screenshots, and runner scratch files containing real samples private.
 
 ## What is BrowseComp?
 
@@ -31,7 +31,7 @@ The shared task layer preserves the official:
 - `gpt-4.1-2025-04-14` grader, helpful-assistant system message, temperature `0.5`, and 2,048 max tokens;
 - `random.Random(0).sample(...)` semantics through `--examples N`.
 
-The generated `instruction.md` is exactly the formatted official query, with no Harbor prefix and no terminal newline. Ground truth and grader credentials stay in a separate verifier environment.
+The registry stores a row selector and checksum. The runner prepares a private `instruction.md` containing exactly the formatted official query, including its original final byte. The candidate receives the current question. The runner places that row’s ground truth in the private verifier build context (`tests/ground_truth.json`). Harbor builds the separate verifier from it at grading time, after stopping the agent environment.
 
 ### One-shot lane protocol
 
@@ -63,7 +63,7 @@ In this lane a missing artifact means the run failed before a response was uploa
 
 This configuration is a Harbor-native system evaluation, not a reconstruction of OpenAI's private BrowseComp or GPT-5.6 harness. Replacing Codex with Terminus 2 or another agent is supported, but changes the measured system and therefore the score's meaning.
 
-The checked-in agentic configuration is exploratory: its public networking does not prevent downloading benchmark answers. Reportable agentic runs need the external contamination controls described under Notes & Caveats; the historical 24/30 result does not establish that those controls were enforced.
+The Daytona/Codex example is exploratory: its public networking does not block benchmark answer sources. See [Benchmark integrity and answer-copying](#benchmark-integrity-and-answer-copying).
 
 ## Generated Task Structure
 
@@ -78,12 +78,13 @@ browsecomp-0001/
 └── tests/
     ├── Dockerfile
     ├── grader.py
-    ├── ground_truth.json
     ├── official_protocol.json
     └── test.sh
 ```
 
 `/app/response.txt` is the only configured grading artifact. The verifier runs separately, so the answer, judge code, and judge credential are not available in the agent container.
+
+The public `instruction.md` is a launcher notice. The published solver and both published Docker build contexts contain no answer; a plain `harbor run` on a scaffold stops on the unset `BROWSECOMP_USE_LAUNCHER` guard instead of scoring the notice. For an oracle job the runner also prepares the current reference answer inside the private `solution/` directory that Harbor delivers to the oracle.
 
 The adapter code directory follows the standard Harbor package layout:
 
@@ -112,35 +113,32 @@ src/browsecomp/
 
 ### Running with Datasets Registry
 
-Dataset registration remains deferred pending a maintainer decision on encrypted-upstream publication. The commands below are conditional examples for a future approved registry release; use local task directories today:
+The approved public tasks contain the row number, official checksum, and generic setup and grading files. A dataset PR has not yet been published. Once registered, replace the local `datasets` block in a Harbor job such as [the oracle smoke config](run_browsecomp.yaml) with the registry source:
 
-```bash
-# Use oracle agent (reference solution)
-uv run --project src/browsecomp --group test harbor run -d openai/browsecomp
-
-# Use your specified agent and model. The appended instruction tells the agent
-# to write its final answer to /app/response.txt (the only graded artifact);
-# without it, ordinary agents reply in chat only and score zero.
-uv run --project src/browsecomp --group test harbor run -d openai/browsecomp -a <agent_name> -m "<model_name>" \
-  --extra-instruction-path src/browsecomp/agentic_instruction.md
+```yaml
+datasets:
+  - name: openai/browsecomp
+    n_tasks: 1
 ```
 
-> Do not upload generated tasks: they contain decrypted benchmark data. Publication handling is still under discussion in [the original PR](https://github.com/harbor-framework/harbor/pull/2355#issuecomment-5087201197) and [harbor-datasets#246](https://github.com/harbor-framework/harbor-datasets/issues/246). Any future registry flow must be agreed separately.
+Pass that job to `browsecomp run -c <job.yaml>`. Harbor resolves the registry or local source and applies its normal task filters. The launcher verifies the official CSV and row count once and prepares the selected questions in a private temporary directory before Harbor reads the instructions. The launcher removes this directory when Harbor exits. For a retry, use the same config and public scaffolds. Keep Harbor’s separate job logs private.
+
+For registration, export the full set to a fresh directory under `harbor-datasets/datasets/browsecomp`, then use the repository’s [dataset manifest procedure](../../docs/adapters.mdx#step-8-register-the-dataset) to register the exported tasks as `openai/browsecomp`. See the [maintainer decision](https://github.com/harbor-framework/adapters/pull/44#issuecomment-6939033383).
 
 ### Using Job Configurations
 
-Three reference configurations are provided. Use `.env` without exporting or printing its contents:
+Generate the full or parity scaffolds with the commands in Usage before running the corresponding config. Use `--env-file` if credentials are stored in a local dotenv file:
 
 ```bash
 # GPT-5.6 under the corrected simple-evals-compatible one-shot protocol
-PYTHONPATH=src/browsecomp/src uv run --project src/browsecomp --group test harbor run --env-file .env \
+PYTHONPATH=src/browsecomp/src uv run --project src/browsecomp --group test browsecomp run --env-file .env \
   -c src/browsecomp/run_browsecomp_oneshot.yaml
 
 # Harbor-native agentic search with Daytona + Codex + GPT-5.6 (seed-0 30-task subset)
-uv run --project src/browsecomp --group test harbor run --env-file .env -c src/browsecomp/run_browsecomp_agentic.yaml
+uv run --project src/browsecomp --group daytona --locked browsecomp run --env-file .env -c src/browsecomp/run_browsecomp_agentic.yaml
 
 # Verifier plumbing smoke test using the oracle (one task)
-uv run --project src/browsecomp --group test harbor run --env-file .env -c src/browsecomp/run_browsecomp.yaml
+uv run --project src/browsecomp --group test browsecomp run --env-file .env -c src/browsecomp/run_browsecomp.yaml
 ```
 
 [`run_browsecomp.yaml`](run_browsecomp.yaml) deliberately sets `n_tasks: 1` because every oracle trial still makes a paid grader call. Remove that line to verify all 1,266 tasks, as in the recorded full-scale oracle run.
@@ -151,25 +149,18 @@ To use a different Harbor harness, change the `agents` block while keeping `agen
 
 ### Running Individual Trial
 
-For quick testing or debugging a single task:
+To run a specific local task, replace the `datasets` block in your Harbor job with:
 
-```bash
-# Run a single task with oracle (pre-written solution)
-uv run --project src/browsecomp --group test harbor trial start -p datasets/browsecomp/browsecomp-0001
-
-# Run a single task with a specific agent and model. Use `harbor run`: at the
-# pinned Harbor, `harbor trial start` has no `--extra-instruction-path`, and
-# without the appended instruction ordinary agents never write
-# /app/response.txt and score zero.
-uv run --project src/browsecomp --group test harbor run -p datasets/browsecomp/browsecomp-0001 -a <agent_name> -m "<model_name>" \
-  --extra-instruction-path src/browsecomp/agentic_instruction.md
+```yaml
+tasks:
+  - path: datasets/browsecomp/browsecomp-0001
 ```
 
-The verifier still requires `OPENAI_API_KEY` for the pinned grader model.
+Run it with `browsecomp run -c <job.yaml>`. Choose the sandbox under `environment` and the harness and model under `agents`. The verifier requires `OPENAI_API_KEY` for the pinned grader.
 
 ## Usage: Create Task Directories
 
-Generate the checksum-verified official dataset from the repository root (the equivalent canonical entry point is `cd src/browsecomp && uv run browsecomp --output-dir ../../datasets/browsecomp`):
+Generate publication scaffolds offline from the repository root (the equivalent canonical entry point is `cd src/browsecomp && uv run browsecomp --output-dir ../../datasets/browsecomp`):
 
 ```bash
 uv run --project src/browsecomp browsecomp --output-dir datasets/browsecomp
@@ -183,7 +174,7 @@ Available flags:
 - `--task-ids 1 browsecomp-0042` — generate selected 1-based rows.
 - `--examples N` — reproduce OpenAI's seed-0 random subset selection.
 - `--split parity` — generate the recorded seed-0 30-task subset, identical to `--examples 30`; cannot be combined with `--examples`, `--limit`, or `--task-ids`.
-- `--dataset-path PATH` — use an offline copy; the official checksum is still enforced.
+- `--dataset-path PATH` — validate an offline copy during export, or supply it to `browsecomp run` to avoid its download. Both paths enforce the official checksum.
 
 Task IDs are stable, from `browsecomp-0001` through `browsecomp-1266`, and derive from the fixed CSV row order.
 
@@ -240,10 +231,10 @@ Run the matching Harbor side next, from this repository's root:
 ```bash
 cd "$BROWSECOMP_REPO"
 PYTHONPATH=src/browsecomp/src uv run --project src/browsecomp --group test --locked \
-  harbor run --env-file .env -c src/browsecomp/run_browsecomp_parity_gpt56.yaml
+  browsecomp run --env-file .env -c src/browsecomp/run_browsecomp_parity_gpt56.yaml
 ```
 
-After both sides complete successfully, repeat the original/Harbor pair for runs 2 and 3, changing `run` for each original log. Harbor assigns each run a unique timestamped job directory. Retain configs, results, runtime revisions, and private trial artifacts. These commands reproduce the documented protocol and subset using the compatibility pin; the historical Harbor revision and complete historical dependency environment were not recorded, so they are not an exact reconstruction of July's runtime.
+After both sides complete successfully, repeat the original/Harbor pair for runs 2 and 3, changing `run` for each original log. Harbor assigns each run a unique timestamped job directory. Retain configs, results, runtime revisions, and private trial artifacts. These commands reproduce the documented protocol and subset using the locked Harbor release, `0.27.0`; the historical Harbor revision and complete historical dependency environment were not recorded, so they are not an exact reconstruction of July's runtime.
 
 Accuracy is the fraction of tasks whose reward is `1`; each task's reward is the official grader's binary `correct: yes/no` judgment.
 
@@ -264,7 +255,7 @@ Review context retained from the original PR:
 - [Maintainer migration request](https://github.com/harbor-framework/harbor/pull/2355#issuecomment-6004947042): carry forward three matched 30-task runs and resolve publication handling separately.
 - [Standard CLI run and shared tasks](https://github.com/harbor-framework/harbor/pull/2355#issuecomment-5017835359): Codex scored 24/30; both lanes use identical generated tasks, with the response-file instruction appended only by the agentic config.
 - [Upstream license](https://github.com/harbor-framework/harbor/pull/2355#discussion_r3611304044) and [module roles](https://github.com/harbor-framework/harbor/pull/2355#discussion_r3611354364): Brian’s explanations and the MIT notice remain. These two threads and the standard-CLI-run thread were still marked unresolved when migrated; the replies are evidence, not a claim of maintainer acceptance.
-- [Dataset policy follow-up](https://github.com/harbor-framework/harbor/pull/2355#issuecomment-5087201197): publication is deferred. The earlier claim that abc-bench was an unregistered precedent was corrected; it is registered. A future encrypted/scaffolding-only registration was proposed but is not implemented here.
+- [Dataset policy follow-up](https://github.com/harbor-framework/harbor/pull/2355#issuecomment-5087201197): publication is deferred. The earlier claim that abc-bench was an unregistered precedent was corrected; it is registered. The [subsequent decision](https://github.com/harbor-framework/adapters/pull/44#issuecomment-6939033383) approved scaffolding-only registration. The current exporter implements this format.
 - Resolved review fixes remain: correct agentic subset assertion, inconclusive audit results for skipped files, zero score for non-UTF-8 answers, verifier OpenAI SDK major-version alignment, and distinct invalid audit-path exit code.
 
 Public historical evidence remains in [HF parity PR #265](https://huggingface.co/datasets/harborframework/parity-experiments/discussions/265): original stdout, three Harbor job configurations/results, result collections, full-scale oracle results, and the agentic job summary. The [oracle screenshot](https://github.com/user-attachments/assets/a6bd3a72-df57-48e9-8ce5-866ecd695c67) is embedded in the original PR description; the [agentic screenshot](https://github.com/harbor-framework/harbor/pull/2355#issuecomment-5017835359) is in a comment. Trial-level artifacts were withheld because they contain decrypted benchmark content; this migration neither uploads them nor claims to have revalidated private archives.
@@ -284,15 +275,14 @@ The public Harbor job summaries identify solved tasks without exposing their tex
 
 The original wrapper discards the returned per-task results and prints aggregate scores only. Neither the public stdout nor its result collections establish the original solved IDs, so cross-side task overlap remains unverified. A complete 3+3 solved-task comparison requires retained original-side per-task evidence or coordinated new runs; no IDs are inferred from the aggregates.
 
-The separate historical agentic run used Codex + `openai/gpt-5.6`, live web search, and Daytona on the same subset: **24/30 (0.800)**, with 30 completed trials and zero exceptions. It has no matched original-side harness and is not parity evidence. The recorded audit reported `clean`, but the public artifacts do not establish enforced answer-source blocking; treat this as an exploratory system result pending a maintainer decision on contamination controls.
+The separate historical agentic run used Codex + `openai/gpt-5.6`, live web search, and Daytona on the same subset: **24/30 (0.800)**, with 30 completed trials and zero exceptions. It has no matched original-side harness and is not parity evidence. The recorded audit reported `clean`, but the public artifacts do not establish enforced answer-source blocking; treat this as an exploratory system result because no answer-source blocking was enforced.
 
 The July 2026 one-shot parity, full-scale oracle, and agentic results are historical
 evidence, not reruns on the migrated head. The retained reports do not establish an
 exact historical Harbor commit or all modern preflight fields. Any new live/parity
-run or methodology change needs maintainer coordination. Dataset registration and
-acceptance of the 30-task/custom-agent parity scope remain review decisions.
+run or methodology change needs maintainer coordination. The registry submission and acceptance of the 30-task/custom-agent parity scope remain pending.
 
-The destination contract was initially read at adapters commit `08cbb3a6198adbf7b87323c884180e0e0fffd7d1` and rechecked against review revisions `c6eb509c459c994b90750d7d880dc93530e55d8f`, `7b4df9deb2381ae32f26e6cebec06aaa2975dc56`, and `40b140eab2aae7375b2369aeddd2f8b3f872e2da`; `docs/adapters.mdx` and `scripts/validate_adapter.py` are unchanged between the first two, and their changes up to the third (validator reporting of errors already present at a PR's merge base, and pointers to parity guidance) add no adapter requirement. Its Harbor compatibility baseline is pinned in the test group. The task template now uses the contract's `version = "1.0"`; at the baseline, Harbor accepts that legacy key and retains artifact transfer, separate verification, and phase network policies. `--split parity` aliases the original `--examples 30` sampling. Registry publication, including a `parity` tag, remains deferred: `registry_benchmark_size` is `0` for this contribution. `dataset_pr` stays `null` with a compatibility warning because the validator rejects an empty array and no publication PR exists.
+The destination contract was initially read at adapters commit `08cbb3a6198adbf7b87323c884180e0e0fffd7d1` and rechecked against review revisions `c6eb509c459c994b90750d7d880dc93530e55d8f`, `7b4df9deb2381ae32f26e6cebec06aaa2975dc56`, and `40b140eab2aae7375b2369aeddd2f8b3f872e2da`; `docs/adapters.mdx` and `scripts/validate_adapter.py` are unchanged between the first two, and their changes up to the third (validator reporting of errors already present at a PR's merge base, and pointers to parity guidance) add no adapter requirement. The guide's Harbor baseline, `99218a4611e3bd76e49ce3b5f977e8c8134ad3ac` (Harbor 0.23.0), is a source-compatibility reference rather than a required runtime, so the dependency groups lock the newer released Harbor `0.27.0`. The task template now uses the contract's `version = "1.0"`; Harbor 0.27.0 accepts that legacy key and retains artifact transfer, separate verification, and phase network policies. `--split parity` aliases the original `--examples 30` sampling. Registry publication, including a `parity` tag, remains deferred: `registry_benchmark_size` is `0` for this contribution. `dataset_pr` stays `null` with a compatibility warning because the validator rejects an empty array and no publication PR exists.
 
 ### Offline migration validation
 
@@ -339,7 +329,7 @@ The agentic lane intentionally differs further by adding a harness loop, web/sea
 
 - OpenAI deprecated `simple-evals` for new results in July 2025 while retaining it as reference code. This adapter pins a revision for reproducibility.
 - The OpenAI SDK was not pinned by upstream; this adapter constrains it to major version 2 for reproducible installation.
-- Generated tasks contain decrypted benchmark data under gitignored `datasets/` and must not be committed.
+- Legacy generated directories may contain plaintext questions and answers. The exporter stops if the output directory holds a task directory that is not a registry scaffold, unless `--overwrite` replaces that task in the same run. Export the new scaffolds into a fresh directory before registration.
 - Regenerate with `--overwrite` after changing the adapter; existing task directories are otherwise reused deliberately.
 - A grader API failure that outlives the verifier timeout is an infrastructure failure, not an incorrect model answer.
 - OpenAI's current [GPT-5.6 Sol model page](https://developers.openai.com/api/docs/models/gpt-5.6-sol) names `gpt-5.6-sol` as the model ID and `gpt-5.6` as its alias; both Harbor examples use the alias. The one-shot agent records the resolved API model, while the agentic result records the harness separately.
@@ -347,28 +337,30 @@ The agentic lane intentionally differs further by adding a harness loop, web/sea
 
 ### Benchmark integrity and answer-copying
 
-Separate verification prevents an ordinary agent from reading the local answer, but it cannot stop a hostile web-enabled agent from downloading the public encrypted CSV and applying the public decryption algorithm. The CSV encryption is a leakage deterrent, not an access-control boundary.
+Separate verification keeps the local answer away from the agent, but a web-enabled agent can still download the public encrypted CSV and apply the public decryption algorithm. The CSV encryption is a leakage deterrent, not an access-control boundary.
 
-The checked-in configuration does not enforce an egress proxy or path-level denylist. A heuristic audit is not prevention, and the one-shot parity result does not validate agentic contamination resistance. Maintainers must decide whether to accept the disclosed limitation or require verified controls before accepting agentic results. Prompt injection through a submitted answer is also an inherited LLM-judge risk; the audit does not detect it, and changing the official judge prompt would change the benchmark protocol.
+This adapter does not enforce answer-source blocking, so agentic results are exploratory. Harbor 0.27.0 offers the `public`, `no-network`, and `allowlist` network modes and no denylist, and an allowlist would also stop ordinary research browsing. Provider-hosted search such as Codex `web_search: live`, and remote MCP or browser services, fetch pages outside the sandbox, where no sandbox egress rule applies. The one-shot lane is unaffected because it has no tools and its container needs no network.
 
-For reportable agentic runs:
+Answer sources identified during review, as of 2026-11-30 (not exhaustive):
 
-1. Enforce URL/path blocks for the official CSV, the `simple-evals` source, and known mirrors at an egress proxy or search-provider layer. Harbor's generic public-network setting alone does not provide path-level deny rules.
-2. Retain the complete trajectory and search/tool-call logs. Codex emits ATIF-compatible trajectories in Harbor.
-3. Scan the retained job directory for known indicators:
+- the official CSV, `openaipublic.blob.core.windows.net/simple-evals/browse_comp_test_set.csv`;
+- the overlapping BrowseComp-Plus tasks under `datasets/browsecomp-plus` in `harbor-framework/harbor-datasets`, reachable through `github.com`, `raw.githubusercontent.com`, `api.github.com`, and `codeload.github.com`, and the `harborframework/harbor-datasets` copy on Hugging Face;
+- the Hugging Face datasets `Tevatron/browsecomp-plus`, `OpenResearcher/web-bench`, and `rl-rag/browsecomp*`, including their `datasets-server.huggingface.co` viewer.
+
+For a reportable agentic run:
+
+1. Block these sources at an egress proxy or search-provider layer outside the agent's control, and record the blocklist version. Use the same version on both sides of a matched comparison.
+2. Retain the complete trajectory and search/tool-call logs, and keep them private.
+3. Scan the retained job directory:
 
    ```bash
    uv run --project src/browsecomp browsecomp-audit jobs/<job-directory>
    ```
 
-   Exit `1` flags suspected contamination. Exit `2` reports an inconclusive scan
-   because one or more files were skipped (for example, because they were too
-   large, binary, unreadable, or symlinks). Exit `3` reports an invalid audit
-   path. Only exit `0` reports `clean`. A clean result is still only a heuristic:
-   unseen mirrors, memorized answers, omitted logs, and encoded transfers remain
-   possible.
+   Exit `0` reports `clean`, `1` a match, `2` an incomplete scan because files were skipped, and `3` an invalid path. The default indicators cover the official CSV and the `simple-evals` source; add the mirrors above with `--indicator`. A clean result is only a heuristic: unseen mirrors, search snippets, memorized answers, omitted logs, and encoded transfers remain possible.
 4. Flag and rerun suspicious trials; publish the blocklist, audit result, run date, and exclusion policy with the score.
-5. Use private held-out questions when strong adversarial resistance is required, while clearly labeling that result as a different dataset rather than official BrowseComp.
+
+The LLM judge also inherits the upstream prompt-injection risk from model-generated answers; the audit does not detect it, and changing the official judge prompt would change the benchmark protocol.
 
 Every reported agentic score should identify at least:
 
@@ -376,13 +368,13 @@ Every reported agentic score should identify at least:
 
 ## Installation / Prerequisites
 
-Python 3.12 or newer and `uv` are required. The one-shot lane and verifier require `OPENAI_API_KEY`; the checked-in agentic example also requires `DAYTONA_API_KEY`.
+Python 3.12 or newer and `uv` are required. The one-shot lane and verifier require `OPENAI_API_KEY`; the Daytona example also requires `DAYTONA_API_KEY`.
 
 ```bash
 uv sync --project src/browsecomp --group test --locked
 ```
 
-The `test` group installs the external Harbor harness at the destination guide’s compatibility baseline, `99218a4611e3bd76e49ce3b5f977e8c8134ad3ac`, plus the offline test tools. Ruff remains pinned to the source PR’s `0.15.17` version. Generation alone needs only `uv sync --project src/browsecomp --locked`. The Daytona example additionally needs Harbor’s `daytona` extra installed in the same environment before a separately authorized live run. Job-config commands run from the repository root.
+The `test` group installs the external Harbor harness at the released version `0.27.0`, plus the offline test tools. Ruff remains pinned to the source PR’s `0.15.17` version. Generation alone needs only `uv sync --project src/browsecomp --locked`. A Daytona-backed run uses the `daytona` group instead, which adds Harbor’s `daytona` extra; that extra keeps the Daytona SDK below 1.0, and the lockfile fixes the exact version. Live runs still need separate authorization. Job-config commands run from the repository root.
 
 The adapter is a standalone uv package; manage its dependencies with `uv add` / `uv remove` from `src/browsecomp/`.
 
