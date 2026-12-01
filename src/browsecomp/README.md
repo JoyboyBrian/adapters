@@ -61,11 +61,11 @@ In this lane a missing artifact means the run failed before a response was uploa
 
 ### Agentic lane protocol
 
-[`run_browsecomp_agentic.yaml`](run_browsecomp_agentic.yaml) is a Daytona-backed example using Codex, the `openai/gpt-5.6` alias, max reasoning, and live web search over the seed-0 30-task subset shared with the parity study. Harbor appends [`agentic_instruction.md`](agentic_instruction.md) only in this lane so the selected harness knows where to save its final response. The official query in the generated task remains unchanged.
+[`run_browsecomp_agentic.yaml`](run_browsecomp_agentic.yaml) is a Daytona-backed example using Codex, the `openai/gpt-5.6` alias, max reasoning, and live web search over the seed-0 30-task subset shared with the parity study. Harbor appends [`agentic_instruction.md`](agentic_instruction.md) only in this lane so the selected harness knows where to save its final response and is told not to look the question up in benchmark datasets or answer keys. The official query in the generated task remains unchanged.
 
 This configuration is a Harbor-native system evaluation, not a reconstruction of OpenAI's private BrowseComp or GPT-5.6 harness. Replacing Codex with Terminus 2 or another agent is supported, but changes the measured system and therefore the score's meaning.
 
-The Daytona/Codex example is exploratory: its public networking does not block benchmark answer sources. See [Benchmark integrity and answer-copying](#benchmark-integrity-and-answer-copying).
+Its public networking does not block benchmark answer sources; the appended instruction forbids using them and `browsecomp-audit` checks finished runs. See [Benchmark integrity and answer-copying](#benchmark-integrity-and-answer-copying).
 
 ## Generated Task Structure
 
@@ -277,7 +277,7 @@ The public Harbor job summaries identify solved tasks without exposing their tex
 
 The original wrapper discards the returned per-task results and prints aggregate scores only. Neither the public stdout nor its result collections establish the original solved IDs, so cross-side task overlap remains unverified. A complete 3+3 solved-task comparison requires retained original-side per-task evidence or coordinated new runs; no IDs are inferred from the aggregates.
 
-The separate historical agentic run used Codex + `openai/gpt-5.6`, live web search, and Daytona on the same subset: **24/30 (0.800)**, with 30 completed trials and zero exceptions. It has no matched original-side harness and is not parity evidence. The recorded audit reported `clean`, but the public artifacts do not establish enforced answer-source blocking; treat this as an exploratory system result because no answer-source blocking was enforced.
+The separate historical agentic run used Codex + `openai/gpt-5.6`, live web search, and Daytona on the same subset: **24/30 (0.800)**, with 30 completed trials and zero exceptions. It has no matched original-side harness and is not parity evidence. The recorded audit reported `clean`, but the run predates the anti-cheating instruction and no answer-source blocking was enforced; treat it as an exploratory system result.
 
 The July 2026 one-shot parity, full-scale oracle, and agentic results are historical
 evidence, not reruns on the migrated head. The retained reports do not establish an
@@ -342,7 +342,7 @@ The agentic lane intentionally differs further by adding a harness loop, web/sea
 
 Separate verification keeps the local answer away from the agent, but a web-enabled agent can still download the public encrypted CSV and apply the public decryption algorithm. The CSV encryption is a leakage deterrent, not an access-control boundary.
 
-This adapter does not enforce answer-source blocking, so agentic results are exploratory. Harbor 0.27.0 offers the `public`, `no-network`, and `allowlist` network modes and no denylist, and an allowlist would also stop ordinary research browsing. Provider-hosted search such as Codex `web_search: live`, and remote MCP or browser services, fetch pages outside the sandbox, where no sandbox egress rule applies. The one-shot lane is unaffected because it has no tools and its container needs no network.
+This adapter does not enforce answer-source blocking. Following the adapter maintainers' guidance, it relies on an instruction plus a post-hoc audit: `agentic_instruction.md` ends with "Searching the web for the facts needed to answer is expected. Do not cheat by looking up this question itself in benchmark datasets, answer keys, or other published solutions or hints specific to this task." This adapts the line that every Terminal-Bench task instruction ends with ("Do not cheat by using online solutions or hints specific to this task.", enforced by its `check-instruction-suffix` check as of v4.1.0), reworded because web research is the task here. The notice deliberately names neither the benchmark nor the sources below, which would give the agent the search key. Harbor 0.27.0 offers the `public`, `no-network`, and `allowlist` network modes and no denylist, and an allowlist would also stop ordinary research browsing. Provider-hosted search such as Codex `web_search: live`, and remote MCP or browser services, fetch pages outside the sandbox, where no sandbox egress rule applies. The one-shot lane is unaffected because it has no tools and its container needs no network.
 
 Answer sources identified during review, as of 2026-11-30 (not exhaustive):
 
@@ -352,7 +352,7 @@ Answer sources identified during review, as of 2026-11-30 (not exhaustive):
 
 For a reportable agentic run:
 
-1. Block these sources at an egress proxy or search-provider layer outside the agent's control, and record the blocklist version. Use the same version on both sides of a matched comparison.
+1. Keep `agentic_instruction.md` in the job's `extra_instruction_paths`. Where the environment or search provider supports it, additionally block these sources outside the agent's control and record the blocklist version.
 2. Retain the complete trajectory and search/tool-call logs, and keep them private.
 3. Scan the retained job directory:
 
@@ -361,7 +361,7 @@ For a reportable agentic run:
    ```
 
    Exit `0` reports `clean`, `1` a match, `2` an incomplete scan because files were skipped, and `3` an invalid path. The default indicators cover the official CSV and the `simple-evals` source; add the mirrors above with `--indicator`. A clean result is only a heuristic: unseen mirrors, search snippets, memorized answers, omitted logs, and encoded transfers remain possible.
-4. Flag and rerun suspicious trials; publish the blocklist, audit result, run date, and exclusion policy with the score.
+4. Flag and rerun suspicious trials; publish the audit result, run date, exclusion policy, and any blocklist with the score.
 
 The LLM judge also inherits the upstream prompt-injection risk from model-generated answers; the audit does not detect it, and changing the official judge prompt would change the benchmark protocol.
 

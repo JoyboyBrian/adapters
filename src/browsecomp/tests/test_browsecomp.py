@@ -829,6 +829,13 @@ def test_agentic_instruction_is_appended_only_by_agentic_job(tmp_path: Path) -> 
     assert base_task.instruction == expected_query
     assert agentic_task.instruction.startswith(expected_query + "\n\n")
     assert "`/app/response.txt`" in agentic_task.instruction
+    assert agentic_task.instruction.rstrip().endswith(
+        "Do not cheat by looking up this question itself in benchmark datasets, "
+        "answer keys, or other published solutions or hints specific to this task."
+    )
+    # Naming the benchmark would hand the agent the search key for its answers.
+    added = agentic_task.instruction.removeprefix(expected_query)
+    assert "browsecomp" not in added.lower()
 
 
 def test_contamination_audit_flags_known_sources_without_echoing_content(
