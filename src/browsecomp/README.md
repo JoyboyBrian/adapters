@@ -115,7 +115,7 @@ src/browsecomp/
 
 ### Running with Datasets Registry
 
-The approved public tasks contain the row number, official checksum, and generic setup and grading files. A dataset PR has not yet been published. Once registered, replace the local `datasets` block in a Harbor job such as [the oracle smoke config](run_browsecomp.yaml) with the registry source:
+The approved public tasks contain the row number, official checksum, and generic setup and grading files. [Dataset PR #340](https://github.com/harbor-framework/harbor-datasets/pull/340) submits all 1,266 scaffolds and includes a one-task launcher example. Registry publication is pending. Once registered, replace the local `datasets` block in a Harbor job such as [the oracle smoke config](run_browsecomp.yaml) with the registry source:
 
 ```yaml
 datasets:
@@ -188,7 +188,7 @@ Matched one-shot parity was run on the deterministic seed-0 `--examples 30` subs
 | --- | --- | --- | ---: | ---: | --- | --- |
 | `browsecomp-simple-evals-one-shot@0.1.0+simple-evals.652c89d0ca9d` | `gpt-5.6-sol` | Accuracy | 3 | 30 (2.4%) | 0.067 ± 0.000 | 0.089 ± 0.011 |
 
-Per-run scores are recorded in [`parity_experiment.json`](parity_experiment.json); the run ranges overlap only at their boundary (`0.0667` appears on both sides). The original side is the pinned public runner plus the one-line openai/simple-evals#67 grader fix, driven by [`parity_original_gpt56.py`](parity_original_gpt56.py); the Harbor side is [`run_browsecomp_parity_gpt56.yaml`](run_browsecomp_parity_gpt56.yaml). With only 2–3 successes per 30-task run, satisfying the range-overlap rule does not establish full-benchmark equivalence. Acceptance of this subset remains a maintainer decision. A `gpt-4.1` candidate probe scored 0/30 and is not reported as parity. The separate agentic result is recorded under Notes & Caveats.
+Per-run scores are recorded in [`parity_experiment.json`](parity_experiment.json); the run ranges overlap only at their boundary (`0.0667` appears on both sides). The original side is the pinned public runner plus the one-line openai/simple-evals#67 grader fix, driven by [`parity_original_gpt56.py`](parity_original_gpt56.py); the Harbor side is [`run_browsecomp_parity_gpt56.yaml`](run_browsecomp_parity_gpt56.yaml). With only 2–3 successes per 30-task run, satisfying the range-overlap rule does not establish full-benchmark equivalence. The [maintainer accepted this comparison as the one-shot pilot](https://github.com/harbor-framework/adapters/pull/44#issuecomment-7373781108). A `gpt-4.1` candidate probe scored 0/30 and is not reported as parity. The separate agentic result is recorded under Notes & Caveats.
 
 The historical GPT-4.1 profile remains the protocol-conformance anchor: it is the only candidate profile in the pinned public runner (see [`run_browsecomp_parity.yaml`](run_browsecomp_parity.yaml)); scoring still requires the correction below.
 
@@ -240,11 +240,40 @@ After both sides complete successfully, repeat the original/Harbor pair for runs
 
 Accuracy is the fraction of tasks whose reward is `1`; each task's reward is the official grader's binary `correct: yes/no` judgment.
 
+### Proposed search pilot
+
+The [search pilot is awaiting reviewer confirmation](https://github.com/harbor-framework/adapters/pull/44#issuecomment-7391408166). The reference driver invokes Codex directly in Docker, uses upstream's query template and grades `/app/response.txt` with its corrected `grade_sample`. Harbor resolves the same 30 row IDs through the launcher and uses its installed Codex agent and separate verifier. Both use the same local image, Codex 0.154.0, `gpt-5.6-sol`, live search, `xhigh` reasoning, native Codex context management, a fresh session, a 3,600-second candidate budget and one attempt per task. Both append the same response-file and answer-source instructions. The old Daytona score (24/30) remains exploratory.
+
+From the repository root, preview the IDs and settings offline. This command does not require Docker or credentials.
+
+```bash
+uv run --project src/browsecomp --group test --locked python src/browsecomp/search_reference.py --plan
+```
+
+Prepare the patched upstream checkout as above and generate the full scaffolds for the Harbor job. Build the candidate image once and record its ID for both sides. Keep the tag fixed throughout the pair. The Compose overlay selects this image only for the candidate.
+
+```bash
+uv run --project src/browsecomp --locked browsecomp --output-dir datasets/browsecomp
+docker build -t browsecomp-search-pilot:codex-0.154.0 src/browsecomp/search_pilot
+docker image inspect --format '{{.Id}}' browsecomp-search-pilot:codex-0.154.0
+```
+
+After agreement on the plan, run the pair from the same checkout with the standard OpenAI API endpoint and API-key authentication on both sides. Store outputs in private directories. Inspect the same small subset on both sides first if requested. The reference CLI accepts repeatable `--task-id` flags for that purpose; the Harbor job accepts the matching `datasets[0].task_names` filter.
+
+```bash
+uv run --project src/browsecomp --group test --locked --env-file .env python src/browsecomp/search_reference.py \
+  --upstream tmp/browsecomp-original/simple-evals --output-dir jobs/search-reference-1
+uv run --project src/browsecomp --group test --locked browsecomp run --env-file .env \
+  -c src/browsecomp/run_browsecomp_search_pilot.yaml
+```
+
+Compare task IDs, rewards, infrastructure errors and answer-source audit flags for both sides. The reference driver flushes each result to `scores.csv` and retains private Codex traces. Use the same indicators on both sets of candidate logs and report incomplete traces. A single paired run gives descriptive pilot results. Formal parity statistics require repeated runs.
+
 ## Notes & Caveats
 
 ### Migration and review continuity
 
-This is Brian Guo’s protocol-faithful BrowseComp contribution from [harbor#2355](https://github.com/harbor-framework/harbor/pull/2355), migrated from `464e90c108bfc3d220288c8de9b3f2d80c572b02` to the standalone adapters layout in [adapters#44](https://github.com/harbor-framework/adapters/pull/44). The import commit preserves the source files and attribution; the migration changes paths, standalone test setup, CI, and documentation. Subsequent review fixes add the parity CLI alias, validate the original-side scoring patch before a run, and align task-version and metadata fields with the destination contract. Benchmark prompts, sampling, and scoring remain unchanged.
+This is Zhengyang Guo’s protocol-faithful BrowseComp contribution from [harbor#2355](https://github.com/harbor-framework/harbor/pull/2355), migrated from `464e90c108bfc3d220288c8de9b3f2d80c572b02` to the standalone adapters layout in [adapters#44](https://github.com/harbor-framework/adapters/pull/44). The import commit preserves the source files and attribution; the migration changes paths, standalone test setup, CI, and documentation. Subsequent review fixes add the parity CLI alias, validate the original-side scoring patch before a run, and align task-version and metadata fields with the destination contract. Benchmark prompts, sampling, and scoring remain unchanged.
 
 Related work: [harbor#1521 by @wizard1203](https://github.com/harbor-framework/harbor/pull/1521)
 includes a Claude-Code/Haiku parity study. This contribution instead pins OpenAI’s
@@ -257,10 +286,14 @@ Review context retained from the original PR:
 - [Maintainer migration request](https://github.com/harbor-framework/harbor/pull/2355#issuecomment-6004947042): carry forward three matched 30-task runs and resolve publication handling separately.
 - [Standard CLI run and shared tasks](https://github.com/harbor-framework/harbor/pull/2355#issuecomment-5017835359): Codex scored 24/30; both lanes use identical generated tasks, with the response-file instruction appended only by the agentic config.
 - [Upstream license](https://github.com/harbor-framework/harbor/pull/2355#discussion_r3611304044) and [module roles](https://github.com/harbor-framework/harbor/pull/2355#discussion_r3611354364): Brian’s explanations and the MIT notice remain. These two threads and the standard-CLI-run thread were still marked unresolved when migrated; the replies are evidence, not a claim of maintainer acceptance.
-- [Dataset policy follow-up](https://github.com/harbor-framework/harbor/pull/2355#issuecomment-5087201197): publication is deferred. The earlier claim that abc-bench was an unregistered precedent was corrected; it is registered. The [subsequent decision](https://github.com/harbor-framework/adapters/pull/44#issuecomment-6939033383) approved scaffolding-only registration. The current exporter implements this format.
+- [Dataset policy follow-up](https://github.com/harbor-framework/harbor/pull/2355#issuecomment-5087201197): plaintext publication was deferred. The earlier claim that abc-bench was an unregistered precedent was corrected; it is registered. The [subsequent decision](https://github.com/harbor-framework/adapters/pull/44#issuecomment-6939033383) approved scaffolding-only registration. The current exporter implements this format.
 - Resolved review fixes remain: correct agentic subset assertion, inconclusive audit results for skipped files, zero score for non-UTF-8 answers, verifier OpenAI SDK major-version alignment, and distinct invalid audit-path exit code.
 
 Public historical evidence remains in [HF parity PR #265](https://huggingface.co/datasets/harborframework/parity-experiments/discussions/265): original stdout, three Harbor job configurations/results, result collections, full-scale oracle results, and the agentic job summary. The [oracle screenshot](https://github.com/user-attachments/assets/a6bd3a72-df57-48e9-8ce5-866ecd695c67) is embedded in the original PR description; the [agentic screenshot](https://github.com/harbor-framework/harbor/pull/2355#issuecomment-5017835359) is in a comment. Trial-level artifacts were withheld because they contain decrypted benchmark content; this migration neither uploads them nor claims to have revalidated private archives.
+
+### New launcher oracle
+
+At adapter revision `ab56e0e`, Harbor 0.27.0 ran 100 distinct seed-0 tasks from the dataset PR checkout with the Docker oracle. All 100 scored 1.0, with zero trial exceptions and zero retries. Every staged instruction, oracle reference answer and verifier input matched its official CSV row. [Task IDs, per-task scores, configuration and terminal screenshot](https://huggingface.co/datasets/harborframework/parity-experiments/blob/6af6715472b53d81327d19721bf957698882d1fb/adapters/browsecomp/README.md#launcher-oracle-on-100-seed-0-tasks)
 
 ### Historical evidence and its limits
 
@@ -279,12 +312,9 @@ The original wrapper discards the returned per-task results and prints aggregate
 
 The separate historical agentic run used Codex + `openai/gpt-5.6`, live web search, and Daytona on the same subset: **24/30 (0.800)**, with 30 completed trials and zero exceptions. It has no matched original-side harness and is not parity evidence. The recorded audit reported `clean`, but the run predates the anti-cheating instruction and no answer-source blocking was enforced; treat it as an exploratory system result.
 
-The July 2026 one-shot parity, full-scale oracle, and agentic results are historical
-evidence, not reruns on the migrated head. The retained reports do not establish an
-exact historical Harbor commit or all modern preflight fields. Any new live/parity
-run or methodology change needs maintainer coordination. The registry submission and acceptance of the 30-task/custom-agent parity scope remain pending.
+The July 2026 runs predate the launcher. Their retained reports do not identify the exact Harbor commit or record all current preflight fields.
 
-The destination contract was initially read at adapters commit `08cbb3a6198adbf7b87323c884180e0e0fffd7d1` and rechecked against review revisions `c6eb509c459c994b90750d7d880dc93530e55d8f`, `7b4df9deb2381ae32f26e6cebec06aaa2975dc56`, and `40b140eab2aae7375b2369aeddd2f8b3f872e2da`; `docs/adapters.mdx` and `scripts/validate_adapter.py` are unchanged between the first two, and their changes up to the third (validator reporting of errors already present at a PR's merge base, and pointers to parity guidance) add no adapter requirement. The guide's Harbor baseline, `99218a4611e3bd76e49ce3b5f977e8c8134ad3ac` (Harbor 0.23.0), is a source-compatibility reference rather than a required runtime, so the dependency groups lock the newer released Harbor `0.27.0`. The task template now uses the contract's `version = "1.0"`; Harbor 0.27.0 accepts that legacy key and retains artifact transfer, separate verification, and phase network policies. `--split parity` aliases the original `--examples 30` sampling. Registry publication, including a `parity` tag, remains deferred: `registry_benchmark_size` is `0` for this contribution. `dataset_pr` stays `null` with a compatibility warning because the validator rejects an empty array and no publication PR exists.
+The destination contract was initially read at adapters commit `08cbb3a6198adbf7b87323c884180e0e0fffd7d1` and rechecked against review revisions `c6eb509c459c994b90750d7d880dc93530e55d8f`, `7b4df9deb2381ae32f26e6cebec06aaa2975dc56`, and `40b140eab2aae7375b2369aeddd2f8b3f872e2da`; `docs/adapters.mdx` and `scripts/validate_adapter.py` are unchanged between the first two, and their changes up to the third (validator reporting of errors already present at a PR's merge base, and pointers to parity guidance) add no adapter requirement. The guide's Harbor baseline, `99218a4611e3bd76e49ce3b5f977e8c8134ad3ac` (Harbor 0.23.0), is a source-compatibility reference rather than a required runtime, so the dependency groups lock the newer released Harbor `0.27.0`. The task template now uses the contract's `version = "1.0"`; Harbor 0.27.0 accepts that legacy key and retains artifact transfer, separate verification, and phase network policies. `--split parity` aliases the original `--examples 30` sampling. The registry size is recorded as zero pending publication of the scaffold dataset.
 
 ### Offline migration validation
 
@@ -301,7 +331,7 @@ uv run --project src/browsecomp --group test --locked ty check --project src/bro
 uv run --project src/browsecomp --group test --locked python scripts/validate_adapter.py browsecomp
 ```
 
-The tests use synthetic encrypted rows and mocked model responses; no real dataset download, model API calls, Docker/Daytona jobs, or paid runs are needed. The scoped BrowseComp workflow uses a temporary environment and runs these checks on Linux and Windows (the existing bash-only oracle-script test is skipped on Windows). Structural validation retains one expected warning for `dataset_pr = null`; passing it does not mean the dataset is published.
+The tests use synthetic encrypted rows and mocked model responses; no real dataset download, model API calls, Docker/Daytona jobs, or paid runs are needed. The scoped BrowseComp workflow uses a temporary environment and runs these checks on Linux and Windows (the existing bash-only oracle-script test is skipped on Windows). The structural validator checks the submission metadata. Verify registry resolution after publication.
 
 Source-head CI at `464e90c1` had passing Ruff, Type Check, Windows tests, and Linux
 non-runtime tests (5,460 passed). Its [Linux runtime job](https://github.com/harbor-framework/harbor/actions/runs/30933328956/job/92073163999)
@@ -401,7 +431,7 @@ The adapter is a standalone uv package; manage its dependencies with `uv add` / 
 
 ## Authors & Contributions
 
-This adapter is developed and maintained by [Brian Guo](mailto:gzybrian@gmail.com).
+This adapter is developed and maintained by Zhengyang Guo ([gzybrian@gmail.com](mailto:gzybrian@gmail.com)).
 
 - Submit issues and pull requests to [harbor-framework/adapters](https://github.com/harbor-framework/adapters).
 - Follow Harbor's coding style and adapter review guidelines.

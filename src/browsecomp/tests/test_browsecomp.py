@@ -1112,3 +1112,28 @@ def test_scaffold_export_and_private_job(
         for p in scaffold.rglob("*")
         if p.is_file()
     }
+
+
+def test_search_pilot_plan_matches_harbor_without_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = ADAPTER_SRC.parent
+    cfg = JobConfig.model_validate(
+        yaml.safe_load((root / "run_browsecomp_search_pilot.yaml").read_text())
+    )
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    plan = json.loads(
+        subprocess.check_output(
+            [sys.executable, str(root / "search_reference.py"), "--plan"],
+            text=True,
+        )
+    )
+    adapter = BrowseCompAdapter(Path("."), examples=30)
+    expected = [f"browsecomp-{i:04d}" for i in adapter.select_indices(1266)]
+    assert plan["task_ids"] == cfg.datasets[0].task_names == expected
+    assert plan["agent"]["model_name"] == cfg.agents[0].model_name
+    assert cfg.agents[0].kwargs["web_search"] == "live"
+    assert cfg.agents[0].override_timeout_sec == 3600
+    assert cfg.extra_instruction_paths == [
+        Path("src/browsecomp/agentic_instruction.md")
+    ]

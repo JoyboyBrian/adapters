@@ -2,7 +2,7 @@
   {
     "adapter_name": "browsecomp",
     "adapter_builders": [
-      "Brian Guo (gzybrian@gmail.com)"
+      "Zhengyang Guo (gzybrian@gmail.com)"
     ],
     "original_benchmark": [
       {
@@ -33,7 +33,7 @@
           "codex (agentic-search lane; intentionally different harness)"
         ],
         "parity_costs": "$5",
-        "notes": "Matched 30-task seed-0 parity (gpt-5.6-sol candidate, pinned gpt-4.1-2025-04-14 judge, 3 runs per side) recorded in parity_experiment.json; run ranges overlap. The adapter provides a simple-evals-compatible one-shot lane and a separately labeled Harbor-native agentic-search lane; both checked-in examples use GPT-5.6. Scaffold-only registration is approved; this contribution has published zero registry tasks. The cost is the retained historical estimate, not a newly audited invoice. Parity-scope acceptance remains pending."
+        "notes": "Matched 30-task seed-0 parity (gpt-5.6-sol candidate, pinned gpt-4.1-2025-04-14 judge, 3 runs per side) recorded in parity_experiment.json; run ranges overlap. The adapter provides a simple-evals-compatible one-shot lane and a separately labeled Harbor-native agentic-search lane; both checked-in examples use GPT-5.6. Scaffold dataset PR #340 is open (https://github.com/harbor-framework/harbor-datasets/pull/340). The registry count remains zero pending publication. The cost is the retained historical estimate, not a newly audited invoice. The 30-task comparison was accepted as the one-shot pilot. Search pilot approval is pending."
       }
     ]
   }
