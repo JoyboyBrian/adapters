@@ -1,4 +1,4 @@
-# Proposed first pair. Generate the full public scaffolds before running.
+# Matched seed-0 search pilot. Generate the full public scaffolds before running.
 jobs_dir: jobs
 n_attempts: 1
 n_concurrent_trials: 1

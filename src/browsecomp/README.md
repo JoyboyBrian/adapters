@@ -57,7 +57,7 @@ The returned `message.content` is copied byte-for-byte to `/app/response.txt`; i
 
 The grader follows the same sampler behavior. A missing Harbor artifact scores zero without an API call; an existing empty or whitespace-only artifact is still sent to the grader, matching the public evaluator's treatment of model output.
 
-In this lane a missing artifact means the run failed before a response was uploaded, never that the model answered wrongly. If the candidate call outlives the agent timeout, Harbor records `AgentTimeoutError` in the trial's `exception_info` and still runs the verifier, which writes reward `0` with reason `missing response`. Count such trials as infrastructure failures: exclude them from accuracy and rerun them. Other agent exceptions, such as a missing `OPENAI_API_KEY`, stop the trial before verification. The reported parity runs had no trial exceptions.
+In this lane a missing artifact means the run failed before a response was uploaded, never that the model answered wrongly. If the candidate call outlives the agent timeout, Harbor records `AgentTimeoutError` in the trial's `exception_info` and still runs the verifier, which writes reward `0` with reason `missing response`. Count such trials as infrastructure failures: exclude them from accuracy and rerun them. Other agent exceptions, such as a missing `OPENAI_API_KEY`, stop the trial before verification. The reported one-shot runs had no trial exceptions.
 
 ### Agentic lane protocol
 
@@ -188,7 +188,7 @@ Matched one-shot parity was run on the deterministic seed-0 `--examples 30` subs
 | --- | --- | --- | ---: | ---: | --- | --- |
 | `browsecomp-simple-evals-one-shot@0.1.0+simple-evals.652c89d0ca9d` | `gpt-5.6-sol` | Accuracy | 3 | 30 (2.4%) | 0.067 ± 0.000 | 0.089 ± 0.011 |
 
-Per-run scores are recorded in [`parity_experiment.json`](parity_experiment.json); the run ranges overlap only at their boundary (`0.0667` appears on both sides). The original side is the pinned public runner plus the one-line openai/simple-evals#67 grader fix, driven by [`parity_original_gpt56.py`](parity_original_gpt56.py); the Harbor side is [`run_browsecomp_parity_gpt56.yaml`](run_browsecomp_parity_gpt56.yaml). With only 2–3 successes per 30-task run, satisfying the range-overlap rule does not establish full-benchmark equivalence. The [maintainer accepted this comparison as the one-shot pilot](https://github.com/harbor-framework/adapters/pull/44#issuecomment-7373781108). A `gpt-4.1` candidate probe scored 0/30 and is not reported as parity. The separate agentic result is recorded under Notes & Caveats.
+Per-run scores are recorded in [`parity_experiment.json`](parity_experiment.json); the run ranges overlap only at their boundary (`0.0667` appears on both sides). The original side is the pinned public runner plus the one-line openai/simple-evals#67 grader fix, driven by [`parity_original_gpt56.py`](parity_original_gpt56.py); the Harbor side is [`run_browsecomp_parity_gpt56.yaml`](run_browsecomp_parity_gpt56.yaml). With only 2–3 successes per 30-task run, satisfying the range-overlap rule does not establish full-benchmark equivalence. The [maintainer accepted this comparison as the one-shot pilot](https://github.com/harbor-framework/adapters/pull/44#issuecomment-7373781108). A `gpt-4.1` candidate probe scored 0/30 and is not reported as parity. The [matched Codex search pilot](#search-enabled-codex-pilot) reports one paired run. The earlier Daytona run is documented under Notes & Caveats.
 
 The historical GPT-4.1 profile remains the protocol-conformance anchor: it is the only candidate profile in the pinned public runner (see [`run_browsecomp_parity.yaml`](run_browsecomp_parity.yaml)); scoring still requires the correction below.
 
@@ -240,9 +240,13 @@ After both sides complete successfully, repeat the original/Harbor pair for runs
 
 Accuracy is the fraction of tasks whose reward is `1`; each task's reward is the official grader's binary `correct: yes/no` judgment.
 
-### Proposed search pilot
+### Search-enabled Codex pilot
 
-The [search pilot is awaiting reviewer confirmation](https://github.com/harbor-framework/adapters/pull/44#issuecomment-7391408166). The reference driver invokes Codex directly in Docker, uses upstream's query template and grades `/app/response.txt` with its corrected `grade_sample`. Harbor resolves the same 30 row IDs through the launcher and uses its installed Codex agent and separate verifier. Both use the same local image, Codex 0.154.0, `gpt-5.6-sol`, live search, `xhigh` reasoning, native Codex context management, a fresh session, a 3,600-second candidate budget and one attempt per task. Both append the same response-file and answer-source instructions. The old Daytona score (24/30) remains exploratory.
+On December 3, 2026, direct Codex scored **27/30 (90.0%)** and Harbor scored **26/30 (86.7%)** on the same seed-0 questions. Both got 26 right and missed the same three. The only difference was `browsecomp-0622`, which the reference answered correctly. Each side contributed one valid score per task. Run-level sample SEM is undefined for a single paired run. [Per-task scores, terminal screenshots and recovery records](https://huggingface.co/datasets/harborframework/parity-experiments/blob/aa88ddf5970b2bfd2c61ac1c777ca08b7046ecc1/adapters/browsecomp/README.md#search-enabled-codex-pilot-on-30-matched-tasks)
+
+The reference driver invoked `codex exec` in Docker, used the upstream query template and graded `/app/response.txt` with the corrected upstream evaluator. Harbor used `browsecomp run`, its Codex agent and a separate verifier. Both used the same candidate image, Codex CLI 0.154.0, `gpt-5.6-sol`, live search, `xhigh` reasoning, a fresh session, the same response-file and answer-source instructions, and a 3,600-second candidate timeout. Both graders used `gpt-4.1-2025-04-14` at temperature 0.5 with a 2,048-token limit. All 60 valid trials used web search (630 completed events on the reference side, 685 on Harbor). The retained logs for those trials had no matches to the configured answer-source indicators. The earlier Daytona score of 24/30 remains exploratory.
+
+**Recovery.** The reference submitted 30 trials and Harbor submitted 39. Harbor retained 21 valid first attempts. Nine more returned `ApiUsageLimitError` when API credits ran out. Eight had produced no answer and completed no searches. The saved answer from `browsecomp-0967` earned 1 on a verifier-only regrade, but Harbor retained the original exception and marked it `reward_valid=false`. Only the nine interrupted IDs were rerun with a replacement credential, with recovery concurrency peaking at eight. Their fresh valid results supply the remaining nine Harbor scores. The model, prompt, grader and timeouts stayed fixed.
 
 From the repository root, preview the IDs and settings offline. This command does not require Docker or credentials.
 
@@ -258,7 +262,7 @@ docker build -t browsecomp-search-pilot:codex-0.154.0 src/browsecomp/search_pilo
 docker image inspect --format '{{.Id}}' browsecomp-search-pilot:codex-0.154.0
 ```
 
-After agreement on the plan, run the pair from the same checkout with the standard OpenAI API endpoint and API-key authentication on both sides. Store outputs in private directories. Inspect the same small subset on both sides first if requested. The reference CLI accepts repeatable `--task-id` flags for that purpose; the Harbor job accepts the matching `datasets[0].task_names` filter.
+To reproduce the pair, run both sides from the same checkout using the standard OpenAI API endpoint and API-key authentication. Store outputs in private directories. For a smaller paired check, use repeatable `--task-id` flags on the reference side and the matching `datasets[0].task_names` filter on Harbor.
 
 ```bash
 uv run --project src/browsecomp --group test --locked --env-file .env python src/browsecomp/search_reference.py \
@@ -267,7 +271,7 @@ uv run --project src/browsecomp --group test --locked browsecomp run --env-file 
   -c src/browsecomp/run_browsecomp_search_pilot.yaml
 ```
 
-Compare task IDs, rewards, infrastructure errors and answer-source audit flags for both sides. The reference driver flushes each result to `scores.csv` and retains private Codex traces. Use the same indicators on both sets of candidate logs and report incomplete traces. A single paired run gives descriptive pilot results. Formal parity statistics require repeated runs.
+Compare task IDs, rewards, infrastructure errors and answer-source audit flags for both sides. The reference driver flushes each result to `scores.csv` and retains private Codex traces. Use the same indicators on both sets of candidate logs and report incomplete traces.
 
 ## Notes & Caveats
 

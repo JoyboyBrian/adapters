@@ -30,10 +30,10 @@
           "browsecomp-simple-evals-one-shot@0.1.0+simple-evals.652c89d0ca9d+gpt-5.6-sol"
         ],
         "parity_unmatching_agents": [
-          "codex (agentic-search lane; intentionally different harness)"
+          "codex (historical Daytona run, no paired reference)"
         ],
-        "parity_costs": "$5",
-        "notes": "Matched 30-task seed-0 parity (gpt-5.6-sol candidate, pinned gpt-4.1-2025-04-14 judge, 3 runs per side) recorded in parity_experiment.json; run ranges overlap. The adapter provides a simple-evals-compatible one-shot lane and a separately labeled Harbor-native agentic-search lane; both checked-in examples use GPT-5.6. Scaffold dataset PR #340 is open (https://github.com/harbor-framework/harbor-datasets/pull/340). The registry count remains zero pending publication. The cost is the retained historical estimate, not a newly audited invoice. The 30-task comparison was accepted as the one-shot pilot. Search pilot approval is pending."
+        "parity_costs": null,
+        "notes": "The maintainer accepted the three-run one-shot pilot (seed 0, 30 tasks, overlapping run ranges). The separate single-run Codex 0.154.0 search pilot on those IDs scored 27/30 on the reference side and 26/30 on Harbor. All 60 valid trials used live search. Nine credit-interrupted Harbor trials were rerun, with peak recovery concurrency eight. The single pair has no run-level SEM. Evidence: https://huggingface.co/datasets/harborframework/parity-experiments/blob/aa88ddf5970b2bfd2c61ac1c777ca08b7046ecc1/adapters/browsecomp/README.md#search-enabled-codex-pilot-on-30-matched-tasks. The historical Daytona result of 24/30 is exploratory. The registry count remains zero pending scaffold publication (https://github.com/harbor-framework/harbor-datasets/pull/340). The historical one-shot cost estimate was $5. The search pilot’s Harbor jobs reported $80.14 in cost_usd. The combined cost across both lanes and graders is unknown."
       }
     ]
   }

@@ -1,4 +1,4 @@
-"""Run the proposed search pilot directly with Codex and the upstream BrowseComp judge."""
+"""Run the search pilot directly with Codex and the upstream BrowseComp judge."""
 
 from __future__ import annotations
 
