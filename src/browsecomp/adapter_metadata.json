@@ -30,10 +30,10 @@
           "browsecomp-simple-evals-one-shot@0.1.0+simple-evals.652c89d0ca9d+gpt-5.6-sol"
         ],
         "parity_unmatching_agents": [
-          "codex (historical Daytona run, no paired reference)"
+          "codex@0.154.0+gpt-5.6-sol"
         ],
         "parity_costs": null,
-        "notes": "The maintainer accepted the three-run one-shot pilot (seed 0, 30 tasks, overlapping run ranges). The separate single-run Codex 0.154.0 search pilot on those IDs scored 27/30 on the reference side and 26/30 on Harbor. All 60 valid trials used live search. Nine credit-interrupted Harbor trials were rerun, with peak recovery concurrency eight. The single pair has no run-level SEM. Evidence: https://huggingface.co/datasets/harborframework/parity-experiments/blob/aa88ddf5970b2bfd2c61ac1c777ca08b7046ecc1/adapters/browsecomp/README.md#search-enabled-codex-pilot-on-30-matched-tasks. The historical Daytona result of 24/30 is exploratory. The registry count remains zero pending scaffold publication (https://github.com/harbor-framework/harbor-datasets/pull/340). The historical one-shot cost estimate was $5. The search pilot’s Harbor jobs reported $80.14 in cost_usd. The combined cost across both lanes and graders is unknown."
+        "notes": "The maintainer accepted the three-run one-shot pilot (seed 0, 30 tasks, overlapping run ranges). In one paired search run on the same tasks, direct Codex scored 27/30 and Harbor scored 26/30. With one run per side, run-level SEM is undefined and search parity remains unverified. All 60 valid trials used live search. Nine credit-interrupted Harbor trials were rerun, with peak recovery concurrency eight. Evidence: https://huggingface.co/datasets/harborframework/parity-experiments/blob/aa88ddf5970b2bfd2c61ac1c777ca08b7046ecc1/adapters/browsecomp/README.md#search-enabled-codex-pilot-on-30-matched-tasks. The earlier Daytona run (24/30) was exploratory and had no paired reference. The registry count remains zero pending scaffold publication (https://github.com/harbor-framework/harbor-datasets/pull/340). The historical one-shot cost estimate was $5. The search pilot’s Harbor jobs reported $80.14 in cost_usd. The combined cost across both lanes and graders is unknown."
       }
     ]
   }

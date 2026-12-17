@@ -61,7 +61,11 @@ In this lane a missing artifact means the run failed before a response was uploa
 
 ### Agentic lane protocol
 
-[`run_browsecomp_agentic.yaml`](run_browsecomp_agentic.yaml) is a Daytona-backed example using Codex, the `openai/gpt-5.6` alias, max reasoning, and live web search over the seed-0 30-task subset shared with the parity study. Harbor appends [`agentic_instruction.md`](agentic_instruction.md) only in this lane so the selected harness knows where to save its final response and is told not to look the question up in benchmark datasets or answer keys. The official query in the generated task remains unchanged.
+Use [`run_browsecomp_search_pilot.yaml`](run_browsecomp_search_pilot.yaml) for the [matched search pilot](#search-enabled-codex-pilot). It runs Codex 0.154.0 in Docker with `openai/gpt-5.6-sol`, `xhigh` reasoning and live web search on the same 30 seed-0 tasks as the one-shot study.
+
+[`run_browsecomp_agentic.yaml`](run_browsecomp_agentic.yaml) retains the historical Daytona setup with the `openai/gpt-5.6` alias, `max` reasoning and an unpinned Codex version. The exploratory 24/30 run predates the current answer-source instruction.
+
+`browsecomp run` automatically adds [`agentic_instruction.md`](src/browsecomp/agentic_instruction.md) to agentic jobs unless their extra instructions already specify `/app/response.txt`. The file tells the agent where to save its answer and warns against answer-key lookups. The launcher leaves oracle and one-shot jobs unchanged. Run the one-shot reference and browsing agents in separate jobs because Harbor shares extra instructions across all agents in a job.
 
 This configuration is a Harbor-native system evaluation, not a reconstruction of OpenAI's private BrowseComp or GPT-5.6 harness. Replacing Codex with Terminus 2 or another agent is supported, but changes the measured system and therefore the score's meaning.
 
@@ -96,17 +100,29 @@ src/browsecomp/
 ├── adapter_metadata.json
 ├── parity_experiment.json
 ├── pyproject.toml
-├── agentic_instruction.md
+├── uv.lock
 ├── run_browsecomp.yaml
 ├── run_browsecomp_agentic.yaml
 ├── run_browsecomp_oneshot.yaml
+├── run_browsecomp_parity.yaml
+├── run_browsecomp_parity_gpt56.yaml
+├── run_browsecomp_search_pilot.yaml
+├── parity_original_gpt56.py
+├── simple-evals-grader.patch
+├── search_reference.py
+├── search_pilot/
+│   ├── Dockerfile
+│   └── compose.yaml
+├── tests/
 └── src/browsecomp/
     ├── __init__.py
     ├── adapter.py                       # Dataset download/decrypt and task generation
+    ├── agentic_instruction.md           # Response file and answer-source instructions
     ├── audit.py                         # `browsecomp-audit` CLI: scan run logs for answer-source indicators
     ├── main.py                          # `browsecomp` CLI entry point
     ├── official.py                      # Pinned upstream protocol: templates, decryption, grader parsing
     ├── reference_agent.py               # One-shot Chat Completions reference agent (`import_path`)
+    ├── runtime.py                       # Private task staging and Harbor launcher
     ├── OPENAI_SIMPLE_EVALS_LICENSE.txt  # Upstream MIT license for code ported in official.py
     └── task-template/
 ```
@@ -129,14 +145,16 @@ For registration, export the full set to a fresh directory under `harbor-dataset
 
 ### Using Job Configurations
 
-Generate the full or parity scaffolds with the commands in Usage before running the corresponding config. Use `--env-file` if credentials are stored in a local dotenv file:
+For agentic search, follow the [Docker setup and run commands](#search-enabled-codex-pilot) to build the shared Codex image and run the matched pilot.
+
+For the examples below, generate the full or parity scaffolds with the commands in Usage. Use `--env-file` if credentials are stored in a local dotenv file.
 
 ```bash
 # GPT-5.6 under the corrected simple-evals-compatible one-shot protocol
 PYTHONPATH=src/browsecomp/src uv run --project src/browsecomp --group test browsecomp run --env-file .env \
   -c src/browsecomp/run_browsecomp_oneshot.yaml
 
-# Harbor-native agentic search with Daytona + Codex + GPT-5.6 (seed-0 30-task subset)
+# Historical Daytona example with the current instructions (seed-0 30-task subset)
 uv run --project src/browsecomp --group daytona --locked browsecomp run --env-file .env -c src/browsecomp/run_browsecomp_agentic.yaml
 
 # Verifier plumbing smoke test using the oracle (one task)
@@ -147,7 +165,7 @@ uv run --project src/browsecomp --group test browsecomp run --env-file .env -c s
 
 Mind agentic-lane cost before scaling up: live web-search loops accumulate context, and the observed candidate cost on the seed-0 subset ranged $0.28–4.49 per task (mean ≈ $1.27; add a `task_names` filter to smoke-test a single task first). Every scored task normally makes a grader call; the one-shot lane also makes one candidate call. For agentic runs, preserve the job config, agent version, ATIF trajectory, and trial results.
 
-To use a different Harbor harness, change the `agents` block while keeping `agentic_instruction.md`. Do not describe the resulting score as Codex or OpenAI harness parity.
+To use a different Harbor harness, change the `agents` block. The resulting score applies to that harness.
 
 ### Running Individual Trial
 
@@ -288,7 +306,7 @@ migration concerns BrowseComp, not BrowseComp-Plus.
 Review context retained from the original PR:
 
 - [Maintainer migration request](https://github.com/harbor-framework/harbor/pull/2355#issuecomment-6004947042): carry forward three matched 30-task runs and resolve publication handling separately.
-- [Standard CLI run and shared tasks](https://github.com/harbor-framework/harbor/pull/2355#issuecomment-5017835359): Codex scored 24/30; both lanes use identical generated tasks, with the response-file instruction appended only by the agentic config.
+- [Standard CLI run and shared tasks](https://github.com/harbor-framework/harbor/pull/2355#issuecomment-5017835359) recorded 24/30 for Codex. Both lanes use identical generated tasks, with the response-file instruction appended only for agentic runs.
 - [Upstream license](https://github.com/harbor-framework/harbor/pull/2355#discussion_r3611304044) and [module roles](https://github.com/harbor-framework/harbor/pull/2355#discussion_r3611354364): Brian’s explanations and the MIT notice remain. These two threads and the standard-CLI-run thread were still marked unresolved when migrated; the replies are evidence, not a claim of maintainer acceptance.
 - [Dataset policy follow-up](https://github.com/harbor-framework/harbor/pull/2355#issuecomment-5087201197): plaintext publication was deferred. The earlier claim that abc-bench was an unregistered precedent was corrected; it is registered. The [subsequent decision](https://github.com/harbor-framework/adapters/pull/44#issuecomment-6939033383) approved scaffolding-only registration. The current exporter implements this format.
 - Resolved review fixes remain: correct agentic subset assertion, inconclusive audit results for skipped files, zero score for non-UTF-8 answers, verifier OpenAI SDK major-version alignment, and distinct invalid audit-path exit code.
@@ -361,7 +379,7 @@ The pinned upstream code applies regex `correct: (yes|no)`, returns `match.group
 | Execution metadata | HTML/conversation result | Harbor job lock, trial result, usage metadata, and artifacts |
 | Concurrency/order | `map_with_progress` worker pool | Harbor orchestrator; per-task scoring is unchanged |
 
-The agentic lane intentionally differs further by adding a harness loop, web/search tools, sandbox behavior, context management, max reasoning, and a file-writing instruction. Comparing the two GPT-5.6 lanes is useful, but the delta represents all of those changes together. Neither score is directly comparable with a published score from an undisclosed harness.
+The agentic lane adds a harness loop, web/search tools, sandbox behavior, context management, a higher reasoning effort (`xhigh` in the pilot, `max` in the Daytona example), and a file-writing instruction. Comparing the two GPT-5.6 lanes is useful, but the delta represents all of those changes together. Neither score is directly comparable with a published score from an undisclosed harness.
 
 
 - OpenAI deprecated `simple-evals` for new results in July 2025 while retaining it as reference code. This adapter pins a revision for reproducibility.
@@ -369,7 +387,7 @@ The agentic lane intentionally differs further by adding a harness loop, web/sea
 - Legacy generated directories may contain plaintext questions and answers. The exporter stops if the output directory holds a task directory that is not a registry scaffold, unless `--overwrite` replaces that task in the same run. Export the new scaffolds into a fresh directory before registration.
 - Regenerate with `--overwrite` after changing the adapter; existing task directories are otherwise reused deliberately.
 - A grader API failure that outlives the verifier timeout is an infrastructure failure, not an incorrect model answer.
-- OpenAI's current [GPT-5.6 Sol model page](https://developers.openai.com/api/docs/models/gpt-5.6-sol) names `gpt-5.6-sol` as the model ID and `gpt-5.6` as its alias; both Harbor examples use the alias. The one-shot agent records the resolved API model, while the agentic result records the harness separately.
+- The one-shot parity and search pilot configs use the [GPT-5.6 Sol model ID](https://developers.openai.com/api/docs/models/gpt-5.6-sol) `gpt-5.6-sol`. The one-shot smoke test and Daytona example use the `gpt-5.6` alias. The one-shot agent records the resolved API model, while the agentic result records the harness separately.
 - The grader model is part of the pinned protocol. A different judge can be set in `browsecomp.official` (regenerate tasks afterwards), but the resulting scores are not comparable with official or matched-parity results.
 
 ### Benchmark integrity and answer-copying

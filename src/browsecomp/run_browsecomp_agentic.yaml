@@ -1,3 +1,5 @@
+# Historical Daytona example with updated instructions. For the matched Docker
+# pilot, see run_browsecomp_search_pilot.yaml and the image setup in README.md.
 # Public networking does not block benchmark answer sources. agentic_instruction.md
 # tells the agent not to use them; scan finished runs with browsecomp-audit (see README).
 job_name: browsecomp-agentic-codex-gpt56-seed0-30
@@ -29,4 +31,4 @@ datasets:
   - path: datasets/browsecomp-parity
 
 extra_instruction_paths:
-  - src/browsecomp/agentic_instruction.md
+  - src/browsecomp/src/browsecomp/agentic_instruction.md

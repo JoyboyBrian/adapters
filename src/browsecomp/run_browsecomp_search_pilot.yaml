@@ -18,7 +18,7 @@ agents:
       web_search: live
       reasoning_effort: xhigh
 extra_instruction_paths:
-  - src/browsecomp/agentic_instruction.md
+  - src/browsecomp/src/browsecomp/agentic_instruction.md
 datasets:
   - path: datasets/browsecomp
     task_names:

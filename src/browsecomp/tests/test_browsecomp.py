@@ -811,7 +811,7 @@ def test_reference_and_agentic_configs_keep_protocols_separate() -> None:
     assert agentic_config.environment.type is not None
     assert agentic_config.environment.type.value == "daytona"
     assert agentic_config.extra_instruction_paths == [
-        Path("src/browsecomp/agentic_instruction.md")
+        Path("src/browsecomp/src/browsecomp/agentic_instruction.md")
     ]
     assert agentic_config.datasets[0].path == Path("datasets/browsecomp-parity")
     assert agentic_config.datasets[0].task_names is None
@@ -823,7 +823,7 @@ def test_agentic_instruction_is_appended_only_by_agentic_job(tmp_path: Path) -> 
     base_task = Task(task_dir)
     agentic_task = Task(
         task_dir,
-        extra_instruction_paths=[ADAPTER_SRC.parent / "agentic_instruction.md"],
+        extra_instruction_paths=[ADAPTER_SRC / "browsecomp/agentic_instruction.md"],
     )
 
     assert base_task.instruction == expected_query
@@ -1032,13 +1032,11 @@ def test_grader_preserves_bad_request_sentinel(
     assert raw_response == "No response (bad request)."
 
 
-def test_scaffold_export_and_private_job(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _pin_synthetic_dataset(
+    csv_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> list[dict[str, str]]:
     from browsecomp import adapter as module
-    from harbor.cli.config_sources import load_config_source
 
-    csv_path = tmp_path / "synthetic.csv"
     encrypted = _write_synthetic_dataset(csv_path)
     monkeypatch.setattr(
         module,
@@ -1046,6 +1044,16 @@ def test_scaffold_export_and_private_job(
         hashlib.sha256(csv_path.read_bytes()).hexdigest(),
     )
     monkeypatch.setattr(module, "OFFICIAL_TASK_COUNT", len(encrypted))
+    return encrypted
+
+
+def test_scaffold_export_and_private_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harbor.cli.config_sources import load_config_source
+
+    csv_path = tmp_path / "synthetic.csv"
+    encrypted = _pin_synthetic_dataset(csv_path, monkeypatch)
     public = tmp_path / "public"
     _, scaffold = BrowseCompAdapter(public, task_ids=["1", "2"]).run()
     exported = {
@@ -1093,6 +1101,12 @@ def test_scaffold_export_and_private_job(
         assert Task(path).instruction == QUERY_TEMPLATE.format(
             Question="Synthetic question 2?"
         )
+        instruction = Task(
+            path,
+            extra_instruction_paths=job.extra_instruction_paths,
+            extra_instructions=job.extra_instructions,
+        ).instruction
+        assert instruction.count("/app/response.txt") == 1
         assert (
             json.loads((path / "tests/ground_truth.json").read_text())["correct_answer"]
             == "Synthetic answer 2"
@@ -1112,6 +1126,80 @@ def test_scaffold_export_and_private_job(
         for p in scaffold.rglob("*")
         if p.is_file()
     }
+
+
+@pytest.mark.parametrize(
+    "profile, agentic",
+    [
+        ("run_browsecomp.yaml", False),
+        ("run_browsecomp_oneshot.yaml", False),
+        ("run_browsecomp_agentic.yaml", True),
+        ("run_browsecomp_search_pilot.yaml", True),
+        ("legacy", True),
+        ("plain", True),
+        ("inline", True),
+    ],
+)
+def test_launcher_preserves_configured_prompts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profile: str, agentic: bool
+) -> None:
+    root = ADAPTER_SRC.parent
+    csv_path = tmp_path / "synthetic.csv"
+    _pin_synthetic_dataset(csv_path, monkeypatch)
+    scaffold = BrowseCompAdapter(tmp_path / "public", limit=1).run()[0]
+    suffix = (ADAPTER_SRC / "browsecomp/agentic_instruction.md").read_text()
+    if profile.endswith(".yaml"):
+        monkeypatch.chdir(root.parents[1])
+        config = yaml.safe_load((root / profile).read_text())
+    else:
+        monkeypatch.chdir(tmp_path)
+        config = {"agents": [{"name": "codex"}]}
+        if profile == "legacy":
+            config["extra_instruction_paths"] = [
+                "src/browsecomp/agentic_instruction.md"
+            ]
+        elif profile == "inline":
+            suffix = "Write the answer to /app/response.txt."
+            config["extra_instructions"] = [suffix]
+    config.update(datasets=[], tasks=[{"path": str(scaffold)}])
+    job_path = tmp_path / "job.json"
+    job_path.write_text(json.dumps(config))
+    expected = QUERY_TEMPLATE.format(Question="Synthetic question 1?")
+    if agentic:
+        expected += "\n\n" + suffix
+
+    def run_harbor(args, *, check):
+        job = JobConfig.model_validate_json(Path(args[3]).read_text())
+        task = Task(
+            job.tasks[0].path,
+            extra_instruction_paths=job.extra_instruction_paths,
+            extra_instructions=job.extra_instructions,
+        )
+        assert task.instruction == expected
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(runtime.subprocess, "run", run_harbor)
+    assert cli.main(["run", "-c", str(job_path), "--dataset-path", str(csv_path)]) == 0
+
+
+def test_launcher_rejects_shared_one_shot_and_agentic_prompt(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = tmp_path / "mixed.json"
+    config.write_text(
+        json.dumps(
+            {
+                "agents": [
+                    {"name": "browsecomp.reference_agent:BrowseCompReferenceAgent"},
+                    {"name": "codex"},
+                ]
+            }
+        )
+    )
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["run", "-c", str(config)])
+    assert exc.value.code == 2
+    assert "separate jobs" in capsys.readouterr().err
 
 
 def test_search_pilot_plan_matches_harbor_without_credentials(
@@ -1135,5 +1223,5 @@ def test_search_pilot_plan_matches_harbor_without_credentials(
     assert cfg.agents[0].kwargs["web_search"] == "live"
     assert cfg.agents[0].override_timeout_sec == 3600
     assert cfg.extra_instruction_paths == [
-        Path("src/browsecomp/agentic_instruction.md")
+        Path("src/browsecomp/src/browsecomp/agentic_instruction.md")
     ]

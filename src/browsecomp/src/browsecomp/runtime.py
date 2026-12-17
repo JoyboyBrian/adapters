@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from itertools import chain
 import json
 from pathlib import Path
 import shutil
@@ -23,6 +24,26 @@ from .adapter import (
     read_scaffold_index,
 )
 from .official import QUERY_TEMPLATE
+
+AGENTIC_INSTRUCTION = Path(__file__).with_name("agentic_instruction.md")
+LEGACY_INSTRUCTION = Path("src/browsecomp/agentic_instruction.md")
+REFERENCE_AGENT = "browsecomp.reference_agent:BrowseCompReferenceAgent"
+
+
+def agentic_instruction_paths(job: JobConfig) -> list[str]:
+    """Preserve explicit output instructions and support pre-packaging job configs."""
+    paths = [
+        AGENTIC_INSTRUCTION
+        if path == LEGACY_INSTRUCTION and not path.exists()
+        else path
+        for path in job.extra_instruction_paths
+    ]
+    files = (path.expanduser().read_text(encoding="utf-8") for path in paths)
+    if not any(
+        "/app/response.txt" in text for text in chain(job.extra_instructions, files)
+    ):
+        paths.append(AGENTIC_INSTRUCTION)
+    return [str(path) for path in paths]
 
 
 def runtime_definition(task: Path) -> TaskDefinition:
@@ -93,6 +114,14 @@ def main(argv: list[str]) -> int:
         options = ["--env-file", str(args.env_file)]
 
     job_config = JobConfig.model_validate(config)
+    agents = {agent.import_path or agent.name for agent in job_config.agents}
+    if agents - {"oracle", REFERENCE_AGENT}:
+        # Harbor applies extra instructions to every agent in the job.
+        if REFERENCE_AGENT in agents:
+            parser.error(
+                "Run the one-shot reference and other agents in separate jobs."
+            )
+        config["extra_instruction_paths"] = agentic_instruction_paths(job_config)
     paths = asyncio.run(resolve_scaffolds(job_config))
     oracle = any(agent.name == "oracle" for agent in job_config.agents)
     with TemporaryDirectory(prefix="browsecomp-run-") as temp:
